@@ -104,7 +104,8 @@ internal static class GatewayIntroductionClient
             if (certificateLength is 0 or > MaximumPemCharacters || keyLength is 0 or > MaximumPemCharacters)
                 throw new InvalidDataException("Invalid client certificate or key file size.");
 
-            return X509Certificate2.CreateFromPem(certificate.AsSpan(0, certificateLength), key.AsSpan(0, keyLength));
+            return GatewayTlsCertificate.PrepareForTls(
+                X509Certificate2.CreateFromPem(certificate.AsSpan(0, certificateLength), key.AsSpan(0, keyLength)));
         }
         finally { Array.Clear(key); }
     }

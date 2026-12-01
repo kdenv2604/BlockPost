@@ -1,8 +1,6 @@
 using System.Net.Http.Json;
-using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using BlockPost.Administration;
 
 internal sealed class GatewayDirectionControl : IDisposable
 {
@@ -57,16 +55,17 @@ internal sealed class GatewayDirectionControl : IDisposable
 
     public WebApplication BuildHost(string path)
     {
-        if (OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("The Gateway direction control requires a private Unix socket.");
         if (!Path.IsPathFullyQualified(path) || Path.EndsInDirectorySeparator(path))
             throw new ArgumentException("The Gateway direction control socket path must be absolute.", nameof(path));
         path = Path.GetFullPath(path);
-        var directory = Directory.CreateDirectory(Path.GetDirectoryName(path)!, OwnerOnlyDirectory);
-        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0 || File.GetUnixFileMode(directory.FullName) != OwnerOnlyDirectory)
-            throw new InvalidDataException("The Gateway direction control socket requires an owner-only physical directory.");
+        if (!OperatingSystem.IsWindows())
+        {
+            var directory = Directory.CreateDirectory(Path.GetDirectoryName(path)!, OwnerOnlyDirectory);
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0 || File.GetUnixFileMode(directory.FullName) != OwnerOnlyDirectory)
+                throw new InvalidDataException("The Gateway direction control socket requires an owner-only physical directory.");
+        }
 
-        var builder = LocalAdministrationHost.CreateBuilder(path);
+        var builder = GatewayControlHost.CreateBuilder(path);
         builder.Logging.ClearProviders();
         var app = builder.Build();
         app.MapGet(ControlPath, (HttpContext context) =>
@@ -96,26 +95,7 @@ internal sealed class GatewayDirectionControl : IDisposable
         if (!status && (direction is not ("incoming" or "outgoing") || action is not ("on" or "off")))
             throw new ArgumentException("Use status, incoming on|off, or outgoing on|off.");
 
-        var endpoint = new UnixDomainSocketEndPoint(path);
-        using var client = new HttpClient(new SocketsHttpHandler
-        {
-            UseProxy = false,
-            AllowAutoRedirect = false,
-            ConnectCallback = async (_, cancellation) =>
-            {
-                var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-                try
-                {
-                    await socket.ConnectAsync(endpoint, cancellation);
-                    return new NetworkStream(socket, ownsSocket: true);
-                }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
-            }
-        }) { BaseAddress = new Uri("http://localhost/") };
+        using var client = GatewayControlHost.CreateClient(path);
         using var response = status ? await client.GetAsync(ControlPath) :
             await client.PutAsJsonAsync(ControlPath + "/" + direction, new DirectionCommand(action == "on"));
         response.EnsureSuccessStatusCode();

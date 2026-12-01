@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -220,7 +221,7 @@ func cleanPeerClose(err error) bool {
 
 func serve(ctx context.Context, address, bridge, certPath, keyPath string, output io.Writer) error {
 	if !validBridge(bridge) {
-		return errors.New("QUIC requires a physical Unix socket in an owner-only directory")
+		return errors.New("QUIC requires a local socket in the Gateway's protected directory")
 	}
 	certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
@@ -270,12 +271,16 @@ func serve(ctx context.Context, address, bridge, certPath, keyPath string, outpu
 }
 
 func validBridge(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
 	socket, err := os.Lstat(path)
 	if err != nil || socket.Mode()&os.ModeSocket == 0 {
 		return false
 	}
 	directory, err := os.Lstat(filepath.Dir(path))
-	return err == nil && directory.IsDir() && directory.Mode().Perm()&0o077 == 0
+	// On Windows the Gateway creates the socket directory with a service-only DACL.
+	return err == nil && directory.IsDir() && (runtime.GOOS == "windows" || directory.Mode().Perm()&0o077 == 0)
 }
 
 func bridgeConnection(ctx context.Context, conn *quic.Conn, bridge string) {

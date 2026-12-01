@@ -42,7 +42,7 @@ dotnet build BlockPost.slnx -c Release
 - `BlockPost.Gateway` принимает TCP-туннели через QUIC, WSS и TLS/TCP. При необходимости включите локальный CONNECT и знакомство доверенных узлов.
 - `BlockPost.Server` — сервер с локальным администрированием и дополнительными режимами обмена.
 
-Gateway прошёл сквозные проверки на Linux. Для FreeBSD i386 проверена кросс-сборка QUIC-помощника. Шаблоны развёртывания рассчитаны на Linux с systemd.
+В архив входят шаблоны для Linux и Windows Server и нативные помощники QUIC. [Развёртывание на Windows Server](docs/WINDOWS.md)
 
 ## Лицензия
 

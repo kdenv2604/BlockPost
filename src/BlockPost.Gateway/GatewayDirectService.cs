@@ -3,8 +3,11 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using BlockPost.Exchange;
 
 internal sealed record GatewayDirectSettings(string? TcpAddress, string? QuicAddress,
@@ -61,7 +64,7 @@ internal static class GatewayDirectService
             var tcpAddress = GatewayDirectSettings.ParseEndpoint(settings.TcpAddress);
             if (tcpAddress is not null)
             {
-                leaf = X509Certificate2.CreateFromPemFile(settings.CertificateFile, settings.PrivateKeyFile);
+                leaf = GatewayTlsCertificate.PrepareForTls(X509Certificate2.CreateFromPemFile(settings.CertificateFile, settings.PrivateKeyFile));
                 chain.ImportFromPemFile(settings.CertificateFile);
                 foreach (var duplicate in chain.Cast<X509Certificate2>().Where(cert => cert.Equals(leaf)).ToArray())
                 {
@@ -131,7 +134,11 @@ internal static class GatewayDirectService
             try { await Task.WhenAll(loops); }
             catch (Exception error) when (error is OperationCanceledException or SocketException or ObjectDisposedException) { }
             if (bridgePath is not null)
+            {
                 File.Delete(bridgePath);
+                if (OperatingSystem.IsWindows())
+                    Directory.Delete(Path.GetDirectoryName(bridgePath)!);
+            }
             leaf?.Dispose();
             foreach (var certificate in chain)
                 certificate.Dispose();
@@ -215,14 +222,35 @@ internal static class GatewayDirectService
 
     private static string CreateBridgePath(string exchangeSocket)
     {
+        string parent = Path.GetDirectoryName(exchangeSocket)!;
         if (OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("The QUIC gateway bridge requires Unix socket permissions.");
+            return ReserveWindowsBridge(parent);
         const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-        string directory = Path.Combine(Path.GetDirectoryName(exchangeSocket)!, "quic");
+        string directory = Path.Combine(parent, "quic");
         var created = Directory.CreateDirectory(directory, ownerOnly);
         if (created.Attributes.HasFlag(FileAttributes.ReparsePoint) || File.GetUnixFileMode(directory) != ownerOnly)
             throw new IOException("The QUIC bridge directory must only be accessible to its owner.");
         return Path.Combine(directory, Guid.NewGuid().ToString("N")[..8] + ".sock");
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string ReserveWindowsBridge(string parent)
+    {
+        if ((File.GetAttributes(parent) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            throw new IOException("The QUIC bridge requires a physical parent directory.");
+
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new InvalidOperationException("The Gateway service needs a local user SID.");
+        var access = new DirectorySecurity();
+        access.SetOwner(owner);
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        access.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+
+        // A separate directory gives the inherited socket ACL to this service identity alone.
+        var directory = new DirectoryInfo(Path.Combine(parent, "q-" + Guid.NewGuid().ToString("N")[..12]));
+        directory.Create(access);
+        return Path.Combine(directory.FullName, "bridge.sock");
     }
 
     private static void RequireProtectedKey(string path)

@@ -30,11 +30,15 @@ try
     if (settings.SocketPath is not { } socketPath || settings.HttpRoutes.Length != 0 ||
         settings.Wan is not null || settings.Pull is not null ||
         settings.TcpRoutes is not [{ UpstreamHost: "127.0.0.1" or "::1", Name: var tcpRoute }])
-        throw new InvalidDataException("A Unix socket and exactly one loopback TCP route are required.");
-    var learningSocket = Environment.GetEnvironmentVariable("BLOCKPOST_LEARNING_SOCKET") is null
-        ? null : RequiredAbsolutePath("BLOCKPOST_LEARNING_SOCKET");
+        throw new InvalidDataException("An absolute socketPath and exactly one loopback TCP route are required.");
+    var windowsConfig = OperatingSystem.IsWindows() ? OptionalAbsolutePath("BLOCKPOST_WINDOWS_CONFIG") : null;
+    var windowsSettings = windowsConfig is null ? null : GatewayWindowsSettings.Load(windowsConfig);
+    if (args is ["serve"] && OperatingSystem.IsWindows() && windowsSettings is null)
+        throw new InvalidDataException("Set BLOCKPOST_WINDOWS_CONFIG to the Windows TLS listener configuration.");
+    var learningSocket = OperatingSystem.IsWindows() ? null : OptionalAbsolutePath("BLOCKPOST_LEARNING_SOCKET");
     if (learningSocket is not null && learningSocket == Path.GetFullPath(socketPath))
         throw new InvalidDataException("The Gateway tunnel and learning sockets must be different.");
+    bool learningConfigured = learningSocket is not null || windowsSettings?.LearningAddress is not null;
     var controlPath = GatewayDirectionControl.SocketPath(socketPath);
     if (args[0] == "direction")
     {
@@ -111,8 +115,8 @@ try
 
         var status = args switch
         {
-            ["learning", "enable", var duration] when learningSocket is not null => learning.Enable(ParseDuration(duration)),
-            ["learning", "enable", _] => throw new InvalidOperationException("Set BLOCKPOST_LEARNING_SOCKET to enable learning."),
+            ["learning", "enable", var duration] when learningConfigured => learning.Enable(ParseDuration(duration)),
+            ["learning", "enable", _] => throw new InvalidOperationException("Configure the separate enrollment listener to enable learning."),
             ["learning", "disable"] => learning.Disable(),
             _ => learning.ReadStatus()
         };
@@ -136,12 +140,17 @@ try
         settings.MaximumConcurrentTunnels, transportTimeout, OptionalAbsolutePath("BLOCKPOST_QUIC_HELPER") ?? direct?.QuicHelper,
         enterOutgoing: directions.EnterOutgoing);
 
-    var builder = LocalAdministrationHost.CreateBuilder(socketPath);
+    using var windowsHost = windowsSettings is null ? null : new GatewayWindowsHost(windowsSettings);
+    var builder = windowsHost?.CreateExchangeBuilder() ?? LocalAdministrationHost.CreateBuilder(socketPath);
     builder.Logging.ClearProviders();
+    if (windowsHost is not null)
+        builder.Services.AddWindowsService(options => options.ServiceName = "BlockPostGateway");
     await using var exchange = builder.Build();
     exchange.UseWebSockets();
-    exchange.MapGet("/blockpost/v1/tunnel", tunnel.RunAsync);
-    await using var enrollment = learningSocket is null ? null : BuildEnrollment(learningSocket);
+    exchange.MapGet("/blockpost/v1/tunnel", RunTunnelAsync);
+    if (windowsHost is not null)
+        exchange.MapFallback("{**path}", () => Results.StatusCode(StatusCodes.Status403Forbidden));
+    await using var enrollment = learningConfigured ? BuildEnrollment() : null;
     await using var control = directions.BuildHost(controlPath);
     await exchange.StartAsync();
     if (enrollment is not null)
@@ -177,10 +186,18 @@ try
     }
     return 0;
 
-    WebApplication BuildEnrollment(string path)
+    Task RunTunnelAsync(HttpContext context)
     {
-        // Only a trusted local proxy may reach this socket. The public WSS app has no enrollment routes.
-        var enrollmentBuilder = LocalAdministrationHost.CreateBuilder(path);
+        if (windowsHost is null || context.WebSockets.IsWebSocketRequest)
+            return tunnel.RunAsync(context);
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return Task.CompletedTask;
+    }
+
+    WebApplication BuildEnrollment()
+    {
+        // The separate listener requires partner mTLS, either locally on Windows or at the Unix proxy.
+        var enrollmentBuilder = windowsHost?.CreateLearningBuilder() ?? LocalAdministrationHost.CreateBuilder(learningSocket!);
         enrollmentBuilder.Logging.ClearProviders();
         var app = enrollmentBuilder.Build();
         var introduction = new GatewayIntroductionEndpoint(state, blacklist, learning, staticTrust.HasExplicitTrust,

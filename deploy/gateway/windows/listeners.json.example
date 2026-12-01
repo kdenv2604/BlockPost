@@ -1,0 +1,7 @@
+{
+  "wssAddress": "0.0.0.0:443",
+  "learningAddress": null,
+  "certificateFile": "C:\\ProgramData\\BlockPost\\tls\\fullchain.pem",
+  "privateKeyFile": "C:\\ProgramData\\BlockPost\\tls\\privkey.pem",
+  "learningCaFile": null
+}
