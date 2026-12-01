@@ -1,0 +1,50 @@
+name: Gateway Linux ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/gateway-linux-arm64.yml
+      - checks/gateway-linux-arm64/**
+      - docs/LINUX-ARM64.md
+
+permissions:
+  contents: read
+
+jobs:
+  gateway-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: false
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install native test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsqlite3-0 openssl
+
+      - name: Build, package, and test the unpacked Gateway
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh checks/gateway-linux-arm64/pack.sh "$RUNNER_TEMP/blockpost-linux-arm64"
+
+      - name: Upload the tested package and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: blockpost-gateway-linux-arm64
+          path: |
+            ${{ runner.temp }}/blockpost-linux-arm64/*.tar.gz
+            ${{ runner.temp }}/blockpost-linux-arm64/*.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0

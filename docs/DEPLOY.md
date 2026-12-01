@@ -143,7 +143,7 @@ curl -i https://gateway.example.net/blockpost/v1/tunnel
 
 Прямые транспорты устанавливают TLS 1.3 с ALPN `blockpost-stream/1`. Укажите сертификат с цепочкой и доступный учётной записи службы закрытый PEM-ключ в обычном файле с режимом `0400` или `0600`. Имена в адресах партнёров должны совпадать с именами в сертификате. QUIC, WSS и TLS/TCP используют одну проверку подписи BlockPost, один реестр допуска к маршрутам и общую защиту от повторного открытия.
 
-В архиве есть нативные помощники QUIC в `app/quic/linux-x64/BlockPost.Quic` и `app/quic/freebsd-i386/BlockPost.Quic`. После установки `app/` по инструкции укажите абсолютный путь к подходящему файлу в `quicHelper`. Для узла только с исходящим QUIC можно задать этот путь в `BLOCKPOST_QUIC_HELPER`. Служба Gateway запускает помощник сама. Он передаёт принятые QUIC-потоки через закрытый Unix-сокет.
+В общем архиве есть нативные помощники QUIC в `app/quic/linux-x64/BlockPost.Quic` и `app/quic/freebsd-i386/BlockPost.Quic`. Отдельный архив Linux ARM64 содержит `app/quic/linux-arm64/BlockPost.Quic`. После установки `app/` укажите абсолютный путь к подходящему файлу в `quicHelper`. Для узла только с исходящим QUIC можно задать этот путь в `BLOCKPOST_QUIC_HELPER`. Служба Gateway запускает помощник сама. Он передаёт принятые QUIC-потоки через закрытый Unix-сокет. [Установка на Linux ARM64](LINUX-ARM64.md)
 
 Для сборки помощника из `tools/BlockPost.Quic` используйте зависимости из `go.mod`. Для FreeBSD i386 задайте `GOOS=freebsd`, `GOARCH=386` и `CGO_ENABLED=0`. Для запуска самого Gateway на FreeBSD требуется нативная среда .NET и ASP.NET Core 10. Установку через systemd применяйте на Linux.
 
