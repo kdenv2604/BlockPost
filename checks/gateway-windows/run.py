@@ -138,7 +138,8 @@ class Gateway:
         }.items()}
         self.env["BLOCKPOST_VAULT_SCOPE"] = f"blockpost-windows-check-{name}"
         (self.root / "vault.key").write_bytes(os.urandom(32))
-        write(self.root / "exchange.json", dict(socketPath=str(self.root / "gateway.sock"), databaseFile=str(self.root / "exchange.sqlite"),
+        write(self.root / "exchange.json", dict(socketPath=str(self.root / "gateway.sock"), testHttpPort=None, allowedPeerIp=None,
+              databaseFile=str(self.root / "exchange.sqlite"),
               sqliteLibrary=str(sqlite), trustFile=str(self.trust), maximumEnvelopeBytes=4096, maximumBodyBytes=1024,
               upstreamTimeoutSeconds=8, maximumLifetimeSeconds=60, allowedClockSkewSeconds=40, httpRoutes=[],
               tcpRoutes=[dict(name="echo", upstreamHost=HOST, upstreamPort=backend)], maximumConcurrentTunnels=8, maximumTunnelHandshakeBytes=4096))

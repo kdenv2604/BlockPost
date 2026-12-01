@@ -3,5 +3,5 @@
   "quicAddress": "0.0.0.0:443",
   "certificateFile": "C:\\ProgramData\\BlockPost\\tls\\fullchain.pem",
   "privateKeyFile": "C:\\ProgramData\\BlockPost\\tls\\privkey.pem",
-  "quicHelper": "C:\\ProgramData\\BlockPost\\app\\quic\\windows-x64\\BlockPost.Quic.exe"
+  "quicHelper": "C:\\ProgramData\\BlockPost\\app\\quic\\BlockPost.Quic.exe"
 }
