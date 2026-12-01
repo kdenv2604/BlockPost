@@ -10,7 +10,7 @@ BlockPost соединяет доверенные узлы по зашифров
 
 ## Скачать
 
-Для запуска Gateway нужны ASP.NET Core Runtime 10 и SQLite 3.37 или новее с поддержкой мьютексов. В архив входят шаблоны nginx и systemd. [Gateway 1.2.3 и SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.3)
+Для запуска Gateway нужны ASP.NET Core Runtime 10 и SQLite 3.37 или новее с поддержкой мьютексов. В выпуск входят архив `.tar.gz` для Linux x64 и FreeBSD i386 и отдельные ZIP для Windows x64 и ARM64. У каждого архива есть файл `.sha256`. [Gateway 1.2.3 и SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.3)
 
 Настройки Gateway, локального CONNECT, прямых входов и независимого управления направлениями описаны в руководстве по развёртыванию. Для BlockPost Server из исходников есть отдельная инструкция. [Развёртывание Gateway](docs/DEPLOY.md) · [Настройка Server](docs/SERVER.md)
 
@@ -42,7 +42,7 @@ dotnet build BlockPost.slnx -c Release
 - `BlockPost.Gateway` принимает TCP-туннели через QUIC, WSS и TLS/TCP. При необходимости включите локальный CONNECT и знакомство доверенных узлов.
 - `BlockPost.Server` — сервер с локальным администрированием и дополнительными режимами обмена.
 
-В архив входят шаблоны для Linux и Windows Server и нативные помощники QUIC. [Развёртывание на Windows Server](docs/WINDOWS.md)
+В архивы входят настройки для каждой платформы и нативные помощники QUIC. [Linux](docs/DEPLOY.md) · [FreeBSD](docs/FREEBSD.md) · [Windows](docs/WINDOWS.md)
 
 ## Лицензия
 

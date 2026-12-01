@@ -1,0 +1,59 @@
+# BlockPost Gateway на FreeBSD
+
+Для FreeBSD i386 установите нативную среду .NET и ASP.NET Core 10. Проверьте обе строки в `dotnet --list-runtimes`. Требуется SQLite 3.37 или новее с поддержкой мьютексов. Проверка выполнялась на FreeBSD 14.5 i386. В архиве Gateway находится нативный помощник QUIC для i386 в `app/quic/freebsd-i386/BlockPost.Quic`.
+
+## Установить файлы и задать маршруты
+
+Проверьте SHA-256 архива командой `sha256` и сравните результат с файлом `.sha256` выпуска. Распакуйте архив. Пример использует `/usr/local/libexec/blockpost-gateway` для приложения, `/usr/local/etc/blockpost-gateway` для настроек и `/var/db/blockpost-gateway` для ключей и состояния. Дальнейшие команды установки выполняются от `root`.
+
+```sh
+pw groupadd blockpost
+pw useradd blockpost -g blockpost -d /nonexistent -s /usr/sbin/nologin
+install -d -m 0755 /usr/local/libexec/blockpost-gateway
+cp -R app/. /usr/local/libexec/blockpost-gateway/
+install -d -m 0750 -o root -g blockpost /usr/local/etc/blockpost-gateway
+install -d -m 0700 -o blockpost -g blockpost /var/db/blockpost-gateway
+install -d -m 0750 -o blockpost -g blockpost /var/run/blockpost-gateway
+```
+
+Скопируйте примеры `exchange.json`, `trust.json`, `direct.json` и `outbound.json` из `deploy/gateway`, уберите `.example` и подставьте свои пути. `exchange.json` должен указывать на `/var/run/blockpost-gateway/tunnel.sock`, путь `/var/db/blockpost-gateway/exchange.sqlite` и физический файл библиотеки SQLite. Для получения пути выполните `realpath /usr/local/lib/libsqlite3.so.0`. Выберите порт сервиса, который слушает локально. В `trust.json` добавьте доверенных партнёров или сохраните `[]`, если будете знакомить шлюзы в режиме обучения.
+
+Для QUIC укажите в `direct.json` путь `/usr/local/libexec/blockpost-gateway/quic/freebsd-i386/BlockPost.Quic`. Помощник должен сохранять режим `0755`. Для входов QUIC и TLS/TCP используйте PEM-сертификат и ключ, доступный владельцу службы с режимом `0400` или `0600`. Для WSS примените пример nginx из `deploy/gateway/nginx` и замените `/run/blockpost-gateway/` на `/var/run/blockpost-gateway/`. Рабочему пользователю nginx дайте доступ к каталогу и сокету через группу `blockpost`. Перед применением запустите `nginx -t`.
+
+## Инициализировать и запустить
+
+При новой установке создайте ключ хранилища. При обновлении используйте существующий файл ключа.
+
+```sh
+umask 077
+key=/usr/local/etc/blockpost-gateway/vault.key
+if [ ! -e "$key" ]; then
+  openssl rand -out "$key" 32
+  chown blockpost:blockpost "$key"
+  chmod 0400 "$key"
+fi
+```
+
+Для первого запуска определите функцию `gateway`. При необходимости замените путь `/usr/local/bin/dotnet` на путь нативной среды. Если прямые входы или CONNECT не нужны, уберите соответствующие переменные. Для `direction` и `learning` используйте ту же функцию.
+
+```sh
+gateway() {
+  sudo -u blockpost /bin/sh -c 'umask 007; exec "$@"' gateway /usr/bin/env \
+    DOTNET_ReadyToRun=0 \
+    BLOCKPOST_EXCHANGE_CONFIG=/usr/local/etc/blockpost-gateway/exchange.json \
+    BLOCKPOST_DIRECT_CONFIG=/usr/local/etc/blockpost-gateway/direct.json \
+    BLOCKPOST_OUTBOUND_CONFIG=/usr/local/etc/blockpost-gateway/outbound.json \
+    BLOCKPOST_VAULT_DB=/var/db/blockpost-gateway/keys.sqlite \
+    BLOCKPOST_VAULT_SCOPE=blockpost-gateway-v1 \
+    BLOCKPOST_VAULT_KEY_FILE=/usr/local/etc/blockpost-gateway/vault.key \
+    /usr/local/bin/dotnet /usr/local/libexec/blockpost-gateway/BlockPost.Gateway.dll "$@"
+}
+gateway init
+gateway serve
+```
+
+Для этих команд нужен `sudo` либо доступный аналог для запуска от имени `blockpost`. Для автоматического запуска передайте эти же параметры локальной службе `rc.d`. Каталог `/var/run/blockpost-gateway` создавайте перед запуском. Состояние остаётся в `/var/db/blockpost-gateway`.
+
+## Проверить обмен
+
+Выполните `gateway direction status`, затем проверьте CONNECT с разрешённым назначением. При `gateway direction incoming off` действующий входящий туннель должен сразу закрыться. Исходящее направление продолжит работать. Для знакомства добавьте `BLOCKPOST_LEARNING_SOCKET=/var/run/blockpost-gateway/learning.sock` в запуск и настройте отдельный виртуальный хост nginx с проверкой клиентских сертификатов. Процедура совпадает с общей, с учётом путей FreeBSD. [Обучение, CONNECT и управление направлениями](DEPLOY.md#gateway-learning)
