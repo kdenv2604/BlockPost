@@ -1,6 +1,14 @@
 # BlockPost Gateway на FreeBSD
 
-Для FreeBSD i386 установите нативную среду .NET и ASP.NET Core 10. Проверьте обе строки в `dotnet --list-runtimes`. Требуется SQLite 3.37 или новее с поддержкой мьютексов. Проверка выполнялась на FreeBSD 14.5 i386. В архиве Gateway находится нативный помощник QUIC для i386 в `app/quic/freebsd-i386/BlockPost.Quic`.
+Выполните `uname -m` и скачайте архив выпуска для своей архитектуры. Каждый архив содержит нативный помощник QUIC.
+
+| `uname -m` | Архив | Помощник QUIC в архиве |
+|---|---|---|
+| `amd64` | `*-freebsd-x64.tar.gz` | `app/quic/freebsd-x64/BlockPost.Quic` |
+| `arm64` | `*-freebsd-arm64.tar.gz` | `app/quic/freebsd-arm64/BlockPost.Quic` |
+| `i386` | общий архив для Linux x64 и FreeBSD i386 | `app/quic/freebsd-i386/BlockPost.Quic` |
+
+Установите нативную среду .NET 10 для выбранной архитектуры, ASP.NET Core 10 и SQLite 3.37 или новее с поддержкой мьютексов. Команда `dotnet --list-runtimes` должна показать обе среды `Microsoft.NETCore.App 10.0.x` и `Microsoft.AspNetCore.App 10.0.x`.
 
 ## Установить файлы и задать маршруты
 
@@ -18,7 +26,7 @@ install -d -m 0750 -o blockpost -g blockpost /var/run/blockpost-gateway
 
 Скопируйте примеры `exchange.json`, `trust.json`, `direct.json` и `outbound.json` из `deploy/gateway`, уберите `.example` и подставьте свои пути. `exchange.json` должен указывать на `/var/run/blockpost-gateway/tunnel.sock`, путь `/var/db/blockpost-gateway/exchange.sqlite` и физический файл библиотеки SQLite. Для получения пути выполните `realpath /usr/local/lib/libsqlite3.so.0`. Выберите порт сервиса, который слушает локально. В `trust.json` добавьте доверенных партнёров или сохраните `[]`, если будете знакомить шлюзы в режиме обучения.
 
-Для QUIC укажите в `direct.json` путь `/usr/local/libexec/blockpost-gateway/quic/freebsd-i386/BlockPost.Quic`. Помощник должен сохранять режим `0755`. Для входов QUIC и TLS/TCP используйте PEM-сертификат и ключ, доступный владельцу службы с режимом `0400` или `0600`. Для WSS примените пример nginx из `deploy/gateway/nginx` и замените `/run/blockpost-gateway/` на `/var/run/blockpost-gateway/`. Рабочему пользователю nginx дайте доступ к каталогу и сокету через группу `blockpost`. Перед применением запустите `nginx -t`.
+Для QUIC укажите в `direct.json` абсолютный путь к помощнику для своей архитектуры. Например, на FreeBSD x64 это `/usr/local/libexec/blockpost-gateway/quic/freebsd-x64/BlockPost.Quic`. Для узла только с исходящим QUIC можно указать этот путь в `BLOCKPOST_QUIC_HELPER`. Помощник должен сохранять режим `0755`. Для входов QUIC и TLS/TCP используйте PEM-сертификат и ключ, доступный владельцу службы с режимом `0400` или `0600`. Для WSS примените пример nginx из `deploy/gateway/nginx` и замените `/run/blockpost-gateway/` на `/var/run/blockpost-gateway/`. Рабочему пользователю nginx дайте доступ к каталогу и сокету через группу `blockpost`. Перед применением запустите `nginx -t`.
 
 ## Инициализировать и запустить
 

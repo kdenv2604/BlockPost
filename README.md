@@ -10,7 +10,7 @@ BlockPost соединяет доверенные узлы по зашифров
 
 ## Скачать
 
-Для запуска Gateway нужны ASP.NET Core Runtime 10 и SQLite 3.37 или новее с поддержкой мьютексов. В выпуск входят общий архив `.tar.gz` для Linux x64 и FreeBSD i386, отдельный `.tar.gz` для Linux ARM64 и отдельные ZIP для Windows x64 и ARM64. У каждого архива есть файл `.sha256`. [Gateway 1.2.3 и SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.3)
+Для запуска Gateway нужны ASP.NET Core Runtime 10 и SQLite 3.37 или новее с поддержкой мьютексов. В выпуск входят общий архив `.tar.gz` для Linux x64 и FreeBSD i386, отдельные `.tar.gz` для Linux ARM64, FreeBSD x64 и FreeBSD ARM64 и отдельные ZIP для Windows x64 и ARM64. У каждого архива есть файл `.sha256`. [Gateway 1.2.3 и SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.3)
 
 Настройки Gateway, локального CONNECT, прямых входов и независимого управления направлениями описаны в руководстве по развёртыванию. Для BlockPost Server из исходников есть отдельная инструкция. [Развёртывание Gateway](docs/DEPLOY.md) · [Настройка Server](docs/SERVER.md)
 
