@@ -1,0 +1,43 @@
+<!-- Copyright 2026 the RU-SAR contributors. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<Project>
+  <PropertyGroup>
+    <_GoTlsSource>$(MSBuildThisFileDirectory)../../tools/RuSar.GoTls/main.go</_GoTlsSource>
+    <_GoTlsNoticeRoot>$(MSBuildThisFileDirectory)../../licenses/Go/1.26.4/</_GoTlsNoticeRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)GoTlsHttpHandler.cs" Link="GoTlsHttpHandler.cs" />
+  </ItemGroup>
+  <Target Name="PrepareGoTlsTransport" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_GoTlsRid>$(RuntimeIdentifier)</_GoTlsRid>
+      <_GoTlsRid Condition="'$(_GoTlsRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_GoTlsRid>
+      <_GoTlsArch Condition="'$(_GoTlsRid)' == 'win-x64'">amd64</_GoTlsArch>
+      <_GoTlsArch Condition="'$(_GoTlsRid)' == 'win-x86'">386</_GoTlsArch>
+      <_GoTlsArch Condition="'$(_GoTlsRid)' == 'win-arm64'">arm64</_GoTlsArch>
+      <_GoTlsOutputDir Condition="'$(_GoTlsArch)' != ''">$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)go-tls', '$(MSBuildProjectDirectory)'))</_GoTlsOutputDir>
+      <_GoTlsExecutable Condition="'$(_GoTlsArch)' != ''">$(_GoTlsOutputDir)/RuSar.GoTls.exe</_GoTlsExecutable>
+      <_GoTlsExecutable Condition="'$(_GoTlsArch)' != '' and '$(RuSarGoTlsHelper)' != ''">$(RuSarGoTlsHelper)</_GoTlsExecutable>
+    </PropertyGroup>
+    <MakeDir Directories="$(_GoTlsOutputDir)" Condition="'$(_GoTlsArch)' != '' and '$(RuSarGoTlsHelper)' == ''" />
+    <Exec Condition="'$(_GoTlsArch)' != '' and '$(RuSarGoTlsHelper)' == ''"
+          EnvironmentVariables="GOTOOLCHAIN=local" Command="go env GOVERSION" ConsoleToMSBuild="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_GoTlsToolchain" />
+    </Exec>
+    <Error Condition="'$(_GoTlsArch)' != '' and '$(RuSarGoTlsHelper)' == '' and '$(_GoTlsToolchain)' != 'go1.26.4'"
+           Text="Go TLS requires Go 1.26.4 to match its bundled notices. Override with an audited RuSarGoTlsHelper." />
+    <Exec Condition="'$(_GoTlsArch)' != '' and '$(RuSarGoTlsHelper)' == ''"
+          EnvironmentVariables="GOOS=windows;GOARCH=$(_GoTlsArch);CGO_ENABLED=0;GOTOOLCHAIN=local;GOPROXY=off;GOWORK=off;GOCACHE=$(_GoTlsOutputDir)/cache"
+          Command="go build -trimpath -o &quot;$(_GoTlsExecutable)&quot; &quot;$(_GoTlsSource)&quot;" />
+    <Error Condition="'$(_GoTlsExecutable)' != '' and !Exists('$(_GoTlsExecutable)')"
+           Text="The Go TLS helper for $(_GoTlsRid) is missing: $(_GoTlsExecutable)" />
+    <ItemGroup Condition="'$(_GoTlsExecutable)' != ''">
+      <None Include="$(_GoTlsExecutable)" Link="RuSar.GoTls.exe" ExcludeFromSingleFile="true"
+            CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <_GoTlsNotice Include="$(_GoTlsNoticeRoot)**/LICENSE;$(_GoTlsNoticeRoot)**/PATENTS" />
+      <None Include="@(_GoTlsNotice)"
+            Link="licenses/Go/%(_GoTlsNotice.RecursiveDir)%(_GoTlsNotice.Filename)%(_GoTlsNotice.Extension)"
+            CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

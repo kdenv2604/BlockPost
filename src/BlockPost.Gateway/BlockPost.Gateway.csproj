@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Product>BlockPost Gateway</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../BlockPost/BlockPost.csproj" />
+    <Compile Include="../BlockPost.Server/GatewayExchangeSettings.cs" Link="Shared/GatewayExchangeSettings.cs" />
+    <Compile Include="../BlockPost.Server/GatewayIntroductionEndpoint.cs" Link="Shared/GatewayIntroductionEndpoint.cs" />
+    <Compile Include="../BlockPost.Server/GatewayTrustRegistry.cs" Link="Shared/GatewayTrustRegistry.cs" />
+    <Compile Include="../BlockPost.Server/GatewayTunnelEndpoint.cs" Link="Shared/GatewayTunnelEndpoint.cs" />
+    <Compile Include="../BlockPost.Server/LocalRelaySettings.cs" Link="Shared/LocalRelaySettings.cs" />
+    <Compile Include="../BlockPost.Server/TcpRouteTable.cs" Link="Shared/TcpRouteTable.cs" />
+    <None Include="../../LICENSE" Link="licenses/LICENSE"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../licenses/APACHE-2.0.txt" Link="licenses/APACHE-2.0.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../licenses/THIRD-PARTY-NOTICES.txt" Link="licenses/THIRD-PARTY-NOTICES.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,19 @@
+{
+  "socketPath": "/run/blockpost-gateway/tunnel.sock",
+  "testHttpPort": null,
+  "allowedPeerIp": null,
+  "databaseFile": "/var/lib/blockpost-gateway/exchange.sqlite",
+  "sqliteLibrary": "/usr/lib/x86_64-linux-gnu/libsqlite3.so.0.8.6",
+  "trustFile": "/etc/blockpost-gateway/trust.json",
+  "maximumEnvelopeBytes": 4096,
+  "maximumBodyBytes": 1024,
+  "maximumLifetimeSeconds": 30,
+  "allowedClockSkewSeconds": 60,
+  "upstreamTimeoutSeconds": 30,
+  "httpRoutes": [],
+  "tcpRoutes": [
+    { "name": "local-service", "upstreamHost": "127.0.0.1", "upstreamPort": 8443 }
+  ],
+  "maximumConcurrentTunnels": 4,
+  "maximumTunnelHandshakeBytes": 4096
+}

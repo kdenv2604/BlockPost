@@ -1,0 +1,55 @@
+BlockPost — Third-party notices
+
+RU-SAR
+Copyright 2026 the RU-SAR contributors.
+
+The following files use code from RU-SAR under the Apache License, Version 2.0.
+The license text is included as APACHE-2.0.txt in this directory.
+
+  src/BlockPost/Exchange/CompactJose.cs (adapted from Jose.cs and Wire.cs)
+  src/BlockPost/Sqlite.cs (adapted from the TpmExchange SQLite bindings)
+  src/GoTls.Transport/GoTlsHttpHandler.cs (adapted)
+  src/GoTls.Transport/GoTls.Transport.targets
+  tools/RuSar.GoTls/main.go (adapted)
+
+https://github.com/kdenv2604/RU-SAR
+
+kcp2k and KCP
+The C# KCP implementation is derived from MirrorNetworking/kcp2k at
+66efda6686f649838d42f078fbaabf56ac449de4, which is based on KCP 1.7.
+Both are licensed under MIT. The original notices are in LICENSE and
+LICENSE-KCP-ORIGINAL in src/BlockPost.Server/Exchange/Udp/ThirdParty/Kcp2k.
+Server builds include these notices as KCP2K-MIT.txt and KCP-ORIGINAL-MIT.txt.
+
+https://github.com/MirrorNetworking/kcp2k/commit/66efda6686f649838d42f078fbaabf56ac449de4
+https://github.com/skywind3000/kcp/blob/1.7/LICENSE
+
+Windows Go TLS helper
+RuSar.GoTls.exe is built with Go 1.26.4. The Go standard library and linked
+golang.org/x/crypto, golang.org/x/net and golang.org/x/sys code use BSD-3-Clause.
+The original license and patent notices are in Go/1.26.4 in the source tree.
+Windows builds copy the notices alongside the helper.
+
+https://github.com/golang/go/tree/go1.26.4
+
+BlockPost QUIC helper
+BlockPost.Quic is built with Go 1.26.4 and quic-go v0.65.0.
+quic-go uses the MIT License and its original notice is in quic-go/0.65.0.
+The Go standard library and linked golang.org/x/crypto v0.54.0,
+golang.org/x/net v0.56.0 and golang.org/x/sys v0.47.0 code use BSD-3-Clause.
+Their original license and patent notices are in Go/1.26.4. The linked
+modules can vary by target. Distribute these notices with the helper.
+
+https://github.com/quic-go/quic-go/tree/v0.65.0
+
+Host dependencies
+SQLite is used as a host-provided native library and is in the public domain.
+The .NET and ASP.NET Core runtime distributions have their own LICENSE and
+ThirdPartyNotices files that apply when distributing those runtimes.
+The example deployment uses host installations of nginx and systemd.
+
+https://sqlite.org/copyright.html
+https://github.com/dotnet/runtime
+https://github.com/dotnet/aspnetcore
+https://nginx.org/LICENSE
+https://github.com/systemd/systemd/blob/main/LICENSES/README.md

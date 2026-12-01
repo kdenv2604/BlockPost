@@ -1,0 +1,35 @@
+# Optional enrollment host. Use a dedicated CA that only issues partner gateway certificates.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name learn.example.net;
+
+    ssl_protocols TLSv1.3;
+    ssl_certificate /etc/letsencrypt/live/learn.example.net/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/learn.example.net/privkey.pem;
+    ssl_client_certificate /etc/nginx/trust/blockpost-partner-gateways.pem;
+    ssl_verify_client on;
+    ssl_verify_depth 2;
+
+    include /etc/nginx/snippets/blockpost-forbidden.conf;
+    error_page 495 496 = @blockpost_denied;
+
+    location = /blockpost/v1/introduction-keys {
+        if ($request_method != GET) { return 403; }
+        proxy_pass http://unix:/run/blockpost-gateway/learning.sock:;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_intercept_errors off;
+        proxy_next_upstream off;
+    }
+
+    location = /blockpost/v1/introduction {
+        if ($request_method != POST) { return 403; }
+        client_max_body_size 8k;
+        proxy_pass http://unix:/run/blockpost-gateway/learning.sock:;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_intercept_errors off;
+        proxy_next_upstream off;
+    }
+}

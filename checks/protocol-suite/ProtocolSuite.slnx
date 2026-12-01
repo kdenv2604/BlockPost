@@ -1,0 +1,9 @@
+<Solution>
+  <Project Path="receiver/Receiver.Check.csproj" />
+  <Project Path="integrity/Integrity.Check.csproj" />
+  <Project Path="soap/Soap.Check.csproj" />
+  <Project Path="kcp/Kcp.Check.csproj" />
+  <Project Path="weak-link/WeakLink.Check.csproj" />
+  <Project Path="../exchange-replay-check/ExchangeReplay.Check.csproj" />
+  <Project Path="../tunnel-pump-check/TunnelPump.Check.csproj" />
+</Solution>
