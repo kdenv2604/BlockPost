@@ -229,7 +229,7 @@ def main(app, helper, dotnet):
                 time.sleep(1)
 
         if use_service:
-            assert sys.getwindowsversion().build == 20348, "The runner must be Windows Server 2022"
+            assert os.environ["PROCESSOR_ARCHITECTURE"] == "ARM64" and sys.getwindowsversion().build >= 22000
             command("sc.exe", "create", SERVICE, "binPath=", subprocess.list2cmdline([*b.launch, "serve"]),
                     "obj=", SERVICE_IDENTITY, "start=", "demand")
             cleanup.callback(command, "sc.exe", "delete", SERVICE, check=False)
