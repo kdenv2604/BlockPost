@@ -123,7 +123,8 @@ class Gateway:
     def __init__(self, root, name, application, dotnet, sqlite, backend):
         self.root = root / name
         self.root.mkdir()
-        self.dotnet, self.app = dotnet, application
+        executable = application.with_suffix(".exe")
+        self.launch = [executable] if executable.is_file() else [dotnet, application]
         self.wss, self.learning, self.tcp, self.proxy = (port() for _ in range(4))
         self.quic = port(socket.SOCK_DGRAM)
         self.address = "echo.test:443"
@@ -150,7 +151,7 @@ class Gateway:
         self.keys = dict(line.split("=", 1) for line in self.call("init").splitlines() if line.startswith("BLOCKPOST_"))
 
     def call(self, *args):
-        return command(self.dotnet, self.app, *args, env=os.environ | self.env).stdout.strip()
+        return command(*self.launch, *args, env=os.environ | self.env).stdout.strip()
 
     def peer(self, destination, authority, quic=None, wss=None, tcp=None, intro=None):
         return dict(authority=authority, route="echo", quic=f"quic://{HOST}:{quic}" if quic else None,
@@ -160,7 +161,7 @@ class Gateway:
 
     def start_console(self):
         self.log = (self.root / "serve.log").open("w", encoding="utf-8")
-        self.process = subprocess.Popen([self.dotnet, self.app, "serve"], env=os.environ | self.env,
+        self.process = subprocess.Popen([*self.launch, "serve"], env=os.environ | self.env,
                                         stdout=self.log, stderr=subprocess.STDOUT)
         self.wait_ready()
 
@@ -177,7 +178,7 @@ class Gateway:
         while time.monotonic() < deadline:
             if self.process and self.process.poll() is not None:
                 break
-            ready = command(self.dotnet, self.app, "direction", "status", env=os.environ | self.env, check=False)
+            ready = command(*self.launch, "direction", "status", env=os.environ | self.env, check=False)
             if ready.returncode == 0:
                 try:
                     with socket.create_connection((HOST, self.proxy), timeout=1):
@@ -229,7 +230,7 @@ def main(app, helper, dotnet):
 
         if use_service:
             assert sys.getwindowsversion().build == 20348, "The runner must be Windows Server 2022"
-            command("sc.exe", "create", SERVICE, "binPath=", subprocess.list2cmdline([dotnet, b.app, "serve"]),
+            command("sc.exe", "create", SERVICE, "binPath=", subprocess.list2cmdline([*b.launch, "serve"]),
                     "obj=", SERVICE_IDENTITY, "start=", "demand")
             cleanup.callback(command, "sc.exe", "delete", SERVICE, check=False)
             cleanup.callback(service_stop)
