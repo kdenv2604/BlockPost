@@ -6,7 +6,7 @@ BlockPost links trusted peers over encrypted tunnels and grants access to specif
 
 ## Download and deploy
 
-Gateway includes nginx and systemd templates for Linux. It uses the host's ASP.NET Core Runtime 10 and SQLite 3.37 or newer with mutex support. [Gateway 1.2.3 download and SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.3)
+Gateway includes nginx and systemd templates for Linux. It uses the host's ASP.NET Core Runtime 10 and SQLite 3.37 or newer with mutex support. [Gateway 1.2.4 download and SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.4)
 
 Synchronize both clocks with NTP. The recommended `allowedClockSkewSeconds` value is 60 seconds for a sender clock running ahead. The signed request expiry is enforced separately. Gateway stores private keys in SQLite records encrypted with AES‑256‑GCM and loads the unlock key from a separate system credential.
 

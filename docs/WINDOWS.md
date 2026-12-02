@@ -10,11 +10,10 @@
 
 ```powershell
 $root = 'C:\ProgramData\BlockPost'
-$dotnet = "$env:ProgramFiles\dotnet\dotnet.exe"
-$gateway = "$root\app\BlockPost.Gateway.dll"
+$gateway = "$root\app\BlockPost.Gateway.exe"
 $service = 'BlockPostGateway'
 $identity = "NT SERVICE\$service"
-$command = '"{0}" "{1}" serve' -f $dotnet, $gateway
+$command = '"{0}" serve' -f $gateway
 New-Service -Name $service -DisplayName 'BlockPost Gateway' -BinaryPathName $command -StartupType Automatic
 sc.exe config $service obj= $identity
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось назначить учётную запись службы.' }
@@ -52,11 +51,11 @@ foreach ($entry in $settings.GetEnumerator()) {
 New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$service" -Name Environment `
     -PropertyType MultiString -Value ([string[]]($settings.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })) -Force | Out-Null
 
-& $dotnet $gateway init
+& $gateway init
 if ($LASTEXITCODE -ne 0) { throw 'Инициализация Gateway завершилась ошибкой.' }
 Start-Service -Name $service
 Get-Service -Name $service
-& $dotnet $gateway direction status
+& $gateway direction status
 ```
 
 Для установки только с WSS уберите `BLOCKPOST_DIRECT_CONFIG` из параметров. Для исходящих туннелей добавьте `BLOCKPOST_OUTBOUND_CONFIG` с абсолютным путём к настройкам CONNECT. Используйте [общий пример](../deploy/gateway/outbound.json.example) и замените пути Linux на абсолютные пути Windows, включая путь к `introductionFile`, если оно используется.
@@ -69,6 +68,6 @@ Get-Service -Name $service
 
 ```powershell
 Restart-Service -Name $service
-& $dotnet $gateway learning enable 2h
-& $dotnet $gateway learning status
+& $gateway learning enable 2h
+& $gateway learning status
 ```

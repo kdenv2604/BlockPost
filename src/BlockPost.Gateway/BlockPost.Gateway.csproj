@@ -5,8 +5,10 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Product>BlockPost Gateway</Product>
+    <ApplicationIcon>BlockPost.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <None Update="BlockPost.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.14" />
     <ProjectReference Include="../BlockPost/BlockPost.csproj" />
     <Compile Include="../BlockPost.Server/GatewayExchangeSettings.cs" Link="Shared/GatewayExchangeSettings.cs" />
