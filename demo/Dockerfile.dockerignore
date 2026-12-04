@@ -1,0 +1,13 @@
+**
+!Directory.Build.props
+!LICENSE
+!licenses/
+!licenses/**
+!src/
+!src/**
+!demo/
+!demo/Dockerfile
+!demo/entrypoint.py
+!demo/check.sh
+**/bin
+**/obj

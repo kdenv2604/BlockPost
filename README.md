@@ -1,5 +1,7 @@
 # BlockPost
 
+[![Build & Tests](https://github.com/kdenv2604/BlockPost/actions/workflows/build-and-test.yml/badge.svg?branch=main)](https://github.com/kdenv2604/BlockPost/actions/workflows/build-and-test.yml)
+
 ## Languages
 
 [Русский](README.md) · [English](docs/readme/README.en.md) · [Deutsch](docs/readme/README.de.md) · [Français](docs/readme/README.fr.md) · [Қазақша](docs/readme/README.kk.md) · [Татарча](docs/readme/README.tt.md) · [Türkçe](docs/readme/README.tr.md)
@@ -8,11 +10,28 @@
 
 BlockPost соединяет доверенные узлы по зашифрованным туннелям и открывает им только разрешённые маршруты. Gateway использует единый профиль подписанного TCP-туннеля поверх QUIC, WSS и TLS/TCP. Необязательный локальный CONNECT-прокси принимает запросы только к настроенным парам хост и порт и пробует включённые транспорты в порядке **QUIC → WSS → TLS/TCP**. Каждый принятый туннель ведёт к разрешённому локальному TCP-сервису. Обычный запрос в браузере получает страницу **BlockPost · 403 Forbidden**, которая учитывает светлую или тёмную тему системы.
 
+```text
+Приложение → локальный CONNECT → QUIC / WSS / TLS/TCP → удалённый Gateway → локальный TCP-сервис
+```
+
+## Попробовать в Docker
+
+Из корня репозитория запустите два шлюза во внутренней сети Docker и проверьте запрос к демонстрационному сервису.
+
+```sh
+docker compose up --build --wait --wait-timeout 90
+docker compose exec -T gateway-a /demo/check.sh
+```
+
+Ожидаемый ответ — `BlockPost demo OK`. Стенд использует временные ключи для демонстрации. [Как устроен стенд и как его остановить](demo/README.md)
+
 ## Скачать
 
 Для запуска Gateway нужны ASP.NET Core Runtime 10 и SQLite 3.37 или новее с поддержкой мьютексов. В выпуск входят общий архив `.tar.gz` для Linux x64 и FreeBSD i386, отдельные `.tar.gz` для Linux x64, Linux ARM64, FreeBSD x64 и FreeBSD ARM64 и отдельные ZIP для Windows x64 и ARM64. У каждого архива есть файл `.sha256`. [Gateway 1.2.5 и SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.5)
 
 Настройки Gateway, локального CONNECT, прямых входов и независимого управления направлениями описаны в руководстве по развёртыванию. Для BlockPost Server из исходников есть отдельная инструкция. [Развёртывание Gateway](docs/DEPLOY.md) · [Настройка Server](docs/SERVER.md)
+
+Для первой установки Gateway на Linux x64 или ARM64 с systemd запустите `sudo sh install.sh` из корня репозитория. Установщик сверит архив с SHA-256 релиза и подготовит файлы, учётную запись службы и базовые настройки. После этого настройте маршрут, доверие и ключ хранилища по руководству по развёртыванию.
 
 ## Развёртывание
 
@@ -47,3 +66,5 @@ dotnet build BlockPost.slnx -c Release
 ## Лицензия
 
 Код BlockPost выпускается под [MIT](LICENSE). У сторонних компонентов свои условия. Их происхождение, версии и лицензии указаны в [списке компонентов](docs/THIRD-PARTY.md).
+
+[Модель угроз и приватный канал сообщений об уязвимостях](SECURITY.md) · [Профиль TCP-туннеля](docs/protocol.md)

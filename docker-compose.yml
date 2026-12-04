@@ -1,0 +1,47 @@
+name: blockpost-demo
+
+x-gateway: &gateway
+  build:
+    context: .
+    dockerfile: demo/Dockerfile
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:mode=1777
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  networks: [demo]
+
+services:
+  gateway-a:
+    <<: *gateway
+    command: [sender]
+    volumes:
+      - sender-state:/state
+      - sender-public:/keys/own
+      - receiver-public:/keys/peer:ro
+    healthcheck:
+      test: [CMD, /demo/check.sh]
+      interval: 3s
+      timeout: 7s
+      retries: 5
+      start_period: 60s
+
+  gateway-b:
+    <<: *gateway
+    command: [receiver]
+    volumes:
+      - receiver-state:/state
+      - receiver-public:/keys/own
+      - sender-public:/keys/peer:ro
+
+networks:
+  demo:
+    internal: true
+
+volumes:
+  sender-state:
+  receiver-state:
+  sender-public:
+  receiver-public:
