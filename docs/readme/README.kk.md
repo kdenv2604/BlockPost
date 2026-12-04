@@ -6,7 +6,7 @@ BlockPost сенімді тораптарды шифрланған туннел�
 
 ## Жүктеу және орнату
 
-- **BlockPost.Gateway** жинағында nginx және systemd үлгілері бар. Нұсқаулықта CONNECT және тікелей қосылымдар сипатталған. [Gateway 1.2.4 және SHA‑256 жүктеп алу](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.4) · [Орнату нұсқаулығы](../DEPLOY.md)
+- **BlockPost.Gateway** жинағында nginx және systemd үлгілері бар. Нұсқаулықта CONNECT және тікелей қосылымдар сипатталған. [Gateway 1.2.5 және SHA‑256 жүктеп алу](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.5) · [Орнату нұсқаулығы](../DEPLOY.md)
 - **BlockPost.Server** жергілікті әкімшілендіру және қосымша дерек алмасу режимдерін ұсынады. [Бастапқы кодтан құрастырылған серверді баптау](../SERVER.md)
 
 Gateway орнату үлгілері nginx пен systemd қолданатын Linux жүйесіне арналған. Шлюзге ASP.NET Core Runtime 10 және мьютекстерді қолдайтын SQLite 3.37 немесе одан жаңа нұсқасы қажет. Gateway Linux жүйесінде басынан аяғына дейін тексерілді. QUIC көмекшісі FreeBSD i386 үшін кросс-компиляция арқылы құрастырылды.

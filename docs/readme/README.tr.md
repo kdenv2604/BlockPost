@@ -6,7 +6,7 @@ BlockPost, güvenilen düğümleri şifreli tünellerle birbirine bağlar ve yal
 
 ## İndirme ve kurulum
 
-Gateway, Linux için nginx ve systemd şablonlarını içerir. Sistemde ASP.NET Core Runtime 10 ve mutex desteği olan SQLite 3.37 veya üzeri gerekir. [Gateway 1.2.4 ve SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.4)
+Gateway, Linux için nginx ve systemd şablonlarını içerir. Sistemde ASP.NET Core Runtime 10 ve mutex desteği olan SQLite 3.37 veya üzeri gerekir. [Gateway 1.2.5 ve SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.5)
 
 İki düğümün saatini NTP ile eşitleyin. Gönderenin saati ilerideyse, `allowedClockSkewSeconds` için önerilen değer 60 saniyedir. İmzalı isteğin son geçerlilik zamanı ayrıca denetlenir. Gateway, özel anahtarlarını SQLite içinde AES‑256‑GCM ile şifrelenmiş kayıtlar olarak saklar. Şifreyi açan anahtar ayrı bir sistem kimlik bilgisi olarak yüklenir.
 

@@ -6,7 +6,7 @@ BlockPost verbindet vertrauenswürdige Systeme über verschlüsselte Tunnel. Blo
 
 ## Installation
 
-**BlockPost Gateway** enthält nginx- und systemd-Vorlagen für Linux und benötigt ASP.NET Core Runtime 10 sowie SQLite ab 3.37 mit Mutex-Unterstützung. [Gateway 1.2.4 und SHA‑256 herunterladen](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.4)
+**BlockPost Gateway** enthält nginx- und systemd-Vorlagen für Linux und benötigt ASP.NET Core Runtime 10 sowie SQLite ab 3.37 mit Mutex-Unterstützung. [Gateway 1.2.5 und SHA‑256 herunterladen](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.5)
 
 Die Ende-zu-Ende-Tests für Gateway liefen unter Linux. Das QUIC-Hilfsprogramm wurde für FreeBSD i386 cross-kompiliert. Die Gateway-Anleitung beschreibt CONNECT und direkte Transporte. Für **BlockPost Server** mit lokaler Administration und weiteren Austauschverfahren steht eine eigene Einrichtungsanleitung für den Build aus dem Quellcode bereit. [Gateway-Installation](../DEPLOY.md) · [Server-Einrichtung](../SERVER.md)
 

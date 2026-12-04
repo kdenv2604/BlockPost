@@ -206,9 +206,11 @@ func unavailable(err error) bool {
 	if errors.As(err, &transport) || errors.As(err, &application) || errors.As(err, &version) {
 		return false
 	}
+	// quic-go может вернуть таймаут ожидания пакетов ещё до завершения рукопожатия.
+	var idle *quic.IdleTimeoutError
 	var handshake *quic.HandshakeTimeoutError
 	var dns *net.DNSError
-	return errors.As(err, &handshake) || errors.Is(err, context.DeadlineExceeded) ||
+	return errors.As(err, &idle) || errors.As(err, &handshake) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, syscall.ETIMEDOUT) ||
 		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) ||
 		errors.Is(err, syscall.ENETUNREACH) || errors.As(err, &dns) && dns.Timeout()

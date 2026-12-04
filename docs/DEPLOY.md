@@ -8,7 +8,7 @@
 
 На сервере установите ASP.NET Core Runtime 10, SQLite 3.37 или новее с поддержкой мьютексов, nginx и systemd с `systemd-creds`. Подготовьте DNS-имя и действующий HTTPS-сертификат. Синхронизируйте часы клиента и Gateway по NTP и проверяйте их через `timedatectl status`. Рекомендуемое значение `allowedClockSkewSeconds` — **60 секунд** для метки времени клиента, опережающей часы Gateway. Срок действия запроса проверяется строго. Если часы Gateway спешат, он может отклонить запрос как просроченный даже при разнице меньше минуты.
 
-Скачайте архив **BlockPost Gateway 1.2.4**, проверьте его по опубликованному файлу `.sha256` и распакуйте. В корне распакованного архива должны быть каталоги `app/` и `deploy/`. Для сборки из исходников установите .NET 10 SDK и выполните `dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -o ./app` из корня репозитория. [Gateway 1.2.4 и SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.4)
+Скачайте архив **BlockPost Gateway 1.2.5**, проверьте его по опубликованному файлу `.sha256` и распакуйте. В корне распакованного архива должны быть каталоги `app/` и `deploy/`. Для сборки из исходников установите .NET 10 SDK и выполните `dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -o ./app` из корня репозитория. [Gateway 1.2.5 и SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.5)
 
 Установите файлы из корня распакованного архива или репозитория.
 
@@ -67,7 +67,7 @@ curl -i https://gateway.example.net/
 curl -i https://gateway.example.net/blockpost/v1/tunnel
 ```
 
-Оба HTTPS-запроса без WebSocket должны вернуть статус `403` и заголовок `BlockPost` в HTML. С разрешённого адреса проверьте соединение клиента на `wss://gateway.example.net/blockpost/v1/tunnel` с именем маршрута из настроек. У клиента должны быть собственный закрытый ключ подписи, полученные открытые ключи Gateway и доверие к его HTTPS-сертификату. Профиль `blockpost-tcp-v1` описан в исходниках выпуска. [TunnelProtocol](https://github.com/kdenv2604/BlockPost/blob/v1.2.4/src/BlockPost/Exchange/TunnelProtocol.cs)
+Оба HTTPS-запроса без WebSocket должны вернуть статус `403` и заголовок `BlockPost` в HTML. С разрешённого адреса проверьте соединение клиента на `wss://gateway.example.net/blockpost/v1/tunnel` с именем маршрута из настроек. У клиента должны быть собственный закрытый ключ подписи, полученные открытые ключи Gateway и доверие к его HTTPS-сертификату. Профиль `blockpost-tcp-v1` описан в исходниках выпуска. [TunnelProtocol](https://github.com/kdenv2604/BlockPost/blob/v1.2.5/src/BlockPost/Exchange/TunnelProtocol.cs)
 
 Проверяйте логи команды `journalctl -u blockpost-gateway.service` при сбое. Для завершения туннелей одного направления используйте команды из раздела 8.
 
