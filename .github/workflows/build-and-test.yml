@@ -1,0 +1,67 @@
+name: Build & Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.403'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.4'
+          cache: false
+      - name: Build .NET solution
+        run: dotnet build BlockPost.slnx --configuration Release
+      - name: Check Gateway admission and encrypted duplex transfer
+        run: |
+          sqlite=$(ldconfig -p | awk '$1 == "libsqlite3.so.0" { path = $NF } END { print path }')
+          test -n "$sqlite"
+          sqlite=$(realpath -e -- "$sqlite")
+          dotnet run --project checks/gateway-admission-check --configuration Release -- "$sqlite"
+          dotnet run --project checks/tunnel-pump-check --configuration Release
+      - name: Test QUIC helper
+        working-directory: tools/BlockPost.Quic
+        run: go test -mod=readonly ./...
+      - name: Test Windows TLS helper
+        working-directory: tools/RuSar.GoTls
+        run: go test main.go main_test.go
+      - name: Verify the fresh Linux installer
+        run: |
+          sudo sh install.sh
+          test -f /opt/blockpost-gateway/BlockPost.Gateway.dll
+          sudo -u blockpost-gateway test -r /etc/blockpost-gateway/exchange.json
+          sudo -u blockpost-gateway grep -Fx '[]' /etc/blockpost-gateway/trust.json
+          test -f /etc/systemd/system/blockpost-gateway.service
+
+  compose-quickstart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run the isolated gateway pair
+        run: docker compose up --build --wait --wait-timeout 90
+      - name: Verify the demo response through the tunnel
+        run: docker compose exec -T gateway-a /demo/check.sh | grep -Fx 'BlockPost demo OK'
+      - name: Collect demo logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Remove demo containers and temporary key volumes
+        if: always()
+        run: docker compose down --volumes
