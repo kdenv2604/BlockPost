@@ -34,6 +34,8 @@ def initialize_gateway():
     exchange = STATE / "exchange.json"
     write_json(exchange, {
         "socketPath": str(STATE / "tunnel.sock"),
+        "testHttpPort": None,
+        "allowedPeerIp": None,
         "databaseFile": str(STATE / "exchange.sqlite"),
         "sqliteLibrary": "/usr/local/lib/blockpost-demo-sqlite.so",
         "trustFile": str(trust),
@@ -130,8 +132,13 @@ def run_receiver(keys):
         "name": "gateway-a", "tcpRoutes": [ROUTE],
     }])
     direct = STATE / "direct.json"
-    write_json(direct, {"tcpAddress": "0.0.0.0:8443", "certificateFile": str(certificate),
-                        "privateKeyFile": str(private_key)})
+    write_json(direct, {
+        "tcpAddress": "0.0.0.0:8443",
+        "quicAddress": None,
+        "certificateFile": str(certificate),
+        "privateKeyFile": str(private_key),
+        "quicHelper": None,
+    })
     os.environ["BLOCKPOST_DIRECT_CONFIG"] = str(direct)
 
     with ThreadingHTTPServer(("127.0.0.1", 8080), DemoService) as service:

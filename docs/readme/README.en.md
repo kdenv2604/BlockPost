@@ -1,12 +1,31 @@
 # BlockPost
 
+[![Build & Tests](https://github.com/kdenv2604/BlockPost/actions/workflows/build-and-test.yml/badge.svg?branch=main)](https://github.com/kdenv2604/BlockPost/actions/workflows/build-and-test.yml)
+
 [All languages](../../README.md)
 
 BlockPost links trusted peers over encrypted tunnels and grants access to specific routes. Gateway uses one signed TCP tunnel profile across QUIC, WSS and TLS/TCP. The optional local CONNECT proxy accepts only configured host and port pairs and tries enabled transports in the order **QUIC → WSS → TLS/TCP**. Each accepted tunnel reaches its authorized local TCP service. Regular browser requests see the **BlockPost · 403 Forbidden** page in the browser's preferred light or dark theme.
 
+```text
+Application → local CONNECT → QUIC / WSS / TLS/TCP → remote Gateway → local TCP service
+```
+
+## Try it with Docker
+
+From the repository root, start two gateways on an internal Docker network and request the private demo service.
+
+```sh
+docker compose up --build --wait --wait-timeout 90
+docker compose exec -T gateway-a /demo/check.sh
+```
+
+The expected response is `BlockPost demo OK`. The demo generates its own temporary keys. [How to run and clean up the demo](../../demo/README.md)
+
 ## Download and deploy
 
 Gateway includes nginx and systemd templates for Linux. It uses the host's ASP.NET Core Runtime 10 and SQLite 3.37 or newer with mutex support. [Gateway 1.2.5 download and SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.5)
+
+For a fresh Linux x64 or ARM64 host with systemd, run `sudo sh install.sh` in the repository root. The installer checks the published archive digest and prepares the gateway files, service account, and base configuration. Configure the route, trust, and vault credential before starting the service. [Deployment guide](../DEPLOY.md)
 
 Synchronize both clocks with NTP. The recommended `allowedClockSkewSeconds` value is 60 seconds for a sender clock running ahead. The signed request expiry is enforced separately. Gateway stores private keys in SQLite records encrypted with AES‑256‑GCM and loads the unlock key from a separate system credential.
 
@@ -25,3 +44,5 @@ Define the `gateway` shell function from the [deployment guide](../DEPLOY.md#gat
 ## Build and license
 
 Run `dotnet build BlockPost.slnx -c Release` with the .NET 10 SDK. Windows source builds also require Go 1.26.4 in `PATH`. BlockPost's own code is under MIT. [License](../../LICENSE) · [Third-party components](../THIRD-PARTY.md)
+
+[Threat model and private reporting](../../SECURITY.md) · [TCP tunnel protocol](../protocol.md)
