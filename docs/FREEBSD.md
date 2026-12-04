@@ -8,7 +8,13 @@
 | `arm64` | `*-freebsd-arm64.tar.gz` | `app/quic/freebsd-arm64/BlockPost.Quic` |
 | `i386` | общий архив для Linux x64 и FreeBSD i386 | `app/quic/freebsd-i386/BlockPost.Quic` |
 
-Установите нативную среду .NET 10 для выбранной архитектуры, ASP.NET Core 10 и SQLite 3.37 или новее с поддержкой мьютексов. Команда `dotnet --list-runtimes` должна показать обе среды `Microsoft.NETCore.App 10.0.x` и `Microsoft.AspNetCore.App 10.0.x`.
+## Установить среду выполнения
+
+Архив Gateway использует установленную на сервере среду выполнения. Подберите нативный порт .NET 10 для вашей архитектуры и выпуска FreeBSD. Установите библиотеки и данные ICU, а также SQLite 3.37 или новее с поддержкой мьютексов. [Порт .NET для FreeBSD](https://freebsdfoundation.org/project/net-dotnet-port/) · [`lang/dotnet` в дереве портов FreeBSD](https://cgit.freebsd.org/ports/tree/lang/dotnet)
+
+Проверьте среды командой `dotnet --list-runtimes` из того же `dotnet`, которым будет запускаться служба. В выводе должны быть обе записи `Microsoft.NETCore.App 10.0.x` и `Microsoft.AspNetCore.App 10.0.x`.
+
+Для проверки на FreeBSD 14.5 amd64 использовались нативный .NET Core Runtime 10.0.15, ASP.NET Core Runtime 10.0.14 и ICU с данными локалей.
 
 ## Установить файлы и задать маршруты
 
