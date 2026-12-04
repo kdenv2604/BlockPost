@@ -32,12 +32,14 @@ def initialize_gateway():
     if not trust.exists():
         write_json(trust, [])
     exchange = STATE / "exchange.json"
+    # The image's architecture-independent alias must resolve to a regular SQLite library.
+    sqlite_library = Path("/usr/local/lib/blockpost-demo-sqlite.so").resolve(strict=True)
     write_json(exchange, {
         "socketPath": str(STATE / "tunnel.sock"),
         "testHttpPort": None,
         "allowedPeerIp": None,
         "databaseFile": str(STATE / "exchange.sqlite"),
-        "sqliteLibrary": "/usr/local/lib/blockpost-demo-sqlite.so",
+        "sqliteLibrary": str(sqlite_library),
         "trustFile": str(trust),
         "maximumEnvelopeBytes": 4096,
         "maximumBodyBytes": 1024,
