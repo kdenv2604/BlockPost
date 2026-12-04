@@ -1,0 +1,447 @@
+#!/usr/bin/python3
+"""Move direct SSH behind a local, systemd-managed BlockPost Gateway."""
+
+import argparse
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+
+RUNTIME = Path("/run/blockpost-ssh-cutover")
+DROPIN = Path("/etc/systemd/system/nftables.service.d/90-blockpost-ssh-cutover.conf")
+INSTALLED = Path("/usr/local/sbin/blockpost-ssh-cutover")
+SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+MARKER = "# BlockPost SSH cutover "
+PREPARE_SECONDS = 600
+
+
+class CutoverError(Exception):
+    pass
+
+
+def fail(message):
+    raise CutoverError(message)
+
+
+def command(*args, data=None, check=True):
+    executable = shutil.which(args[0], path=SYSTEM_PATH)
+    if executable is None:
+        fail(f"Required command is missing: {args[0]}")
+    result = subprocess.run([executable, *args[1:]], input=data, capture_output=True,
+                            text=True, timeout=16, env={"PATH": SYSTEM_PATH, "LC_ALL": "C"})
+    if check and result.returncode:
+        fail(f"{args[0]} failed: {result.stderr.strip() or result.stdout.strip() or result.returncode}")
+    return result
+
+
+def root_owned(path, file_type, private=False):
+    mode = path.lstat()
+    if not file_type(mode.st_mode) or mode.st_uid != 0 or mode.st_mode & (0o077 if private else 0o022):
+        fail(f"Unsafe owner, type or permissions: {path}")
+
+
+def present(path):
+    return path.exists() or path.is_symlink()
+
+
+def atomic_write(path, data, replace=False):
+    fd, temp = tempfile.mkstemp(prefix=".blockpost-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if replace:
+            os.replace(temp, path)
+        else:
+            os.link(temp, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+@dataclass(frozen=True)
+class Plan:
+    identifier: str
+    port: int
+    interfaces: tuple
+    gateway_unit: str
+    rollback_seconds: int
+
+    @classmethod
+    def decode(cls, value):
+        plan = cls(value["identifier"], value["port"], tuple(value["interfaces"]),
+                   value["gateway_unit"], value["rollback_seconds"])
+        if (not re.fullmatch(r"[0-9a-f]{24}", plan.identifier) or not 1 <= plan.port <= 65535
+                or not plan.interfaces or len(set(plan.interfaces)) != len(plan.interfaces)
+                or any(name == "lo" or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}", name)
+                       for name in plan.interfaces)
+                or not re.fullmatch(r"[A-Za-z0-9_.@-]+\.service", plan.gateway_unit)
+                or plan.gateway_unit.startswith("-") or not 30 <= plan.rollback_seconds <= 900):
+            fail("Invalid port, interfaces, Gateway service or rollback interval.")
+        return plan
+
+    @property
+    def table(self):
+        return "blockpost_ssh_" + self.identifier
+
+    @property
+    def timer(self):
+        return "blockpost-ssh-rollback-" + self.identifier
+
+    @property
+    def comment(self):
+        return "BlockPost SSH cutover " + self.identifier
+
+    def rules(self, replace=False, trial_seconds=None):
+        prefix = f"delete table inet {self.table}\n" if replace else ""
+        interfaces = ", ".join(json.dumps(name) for name in self.interfaces)
+        base = f"inet {self.table} ingress"
+        trial_set = ""
+        destination = str(self.port)
+        if trial_seconds is not None:
+            # The kernel stops matching this port at expiry even if the systemd
+            # watchdog cannot run or is waiting for the transaction lock.
+            trial_set = (f"add set inet {self.table} trial {{ type inet_service; flags timeout; "
+                         f"elements = {{ {self.port} timeout {trial_seconds}s }}; }}\n")
+            destination = "@trial"
+        # Drop new TCP handshakes. Existing SSH can carry the rollback command
+        # even on hosts that did not have conntrack enabled before the cutover.
+        return (prefix + f"create table inet {self.table}\n"
+                + trial_set +
+                f"add chain {base} {{ type filter hook input priority filter; policy accept; }}\n"
+                f"add rule {base} iifname {{ {interfaces} }} tcp dport {destination} "
+                f"tcp flags & (syn | ack) == syn drop comment \"{self.comment}\"\n")
+
+
+def endpoint(value):
+    address, separator, port = value.rpartition(":")
+    if not separator or not port.isdecimal():
+        raise ValueError("Not a numeric TCP endpoint")
+    ip = ipaddress.ip_address(address.strip("[]"))
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return str(ip), int(port)
+
+
+def ssh_ancestors():
+    result = set()
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            command_name = Path(f"/proc/{pid}/comm").read_text().strip()
+            if command_name in {"sshd", "sshd-session", "sshd-auth"}:
+                result.add(pid)
+            status = Path(f"/proc/{pid}/status").read_text()
+            pid = int(re.search(r"^PPid:\s*(\d+)$", status, re.MULTILINE)[1])
+        except (FileNotFoundError, ProcessLookupError, TypeError):
+            break
+    return result
+
+
+def established_sockets():
+    sockets = {}
+    for line in command("ss", "-Hntp", "state", "established").stdout.splitlines():
+        fields = line.lstrip().removeprefix("ESTAB ").split(maxsplit=4)
+        if len(fields) != 5:
+            continue
+        try:
+            local, remote = endpoint(fields[2]), endpoint(fields[3])
+        except ValueError:
+            continue
+        sockets.setdefault((local, remote), set()).update(map(int, re.findall(r"\bpid=(\d+)\b", fields[4])))
+    return sockets
+
+
+def gateway_connections(plan, sockets):
+    value = command("systemctl", "show", "--property=MainPID", "--value", plan.gateway_unit).stdout.strip()
+    if not value.isdecimal() or int(value) <= 1:
+        fail(f"Gateway service {plan.gateway_unit} has no running main process.")
+    pid = int(value)
+    loopback = {"127.0.0.1", "::1"}
+    return {pair for pair, owners in sockets.items() if pid in owners
+            and pair[0][0] in loopback and pair[1][0] in loopback and pair[1][1] == plan.port}
+
+
+def require_gateway_enabled(plan):
+    status = command("systemctl", "is-enabled", plan.gateway_unit, check=False)
+    if status.stdout.strip() != "enabled":
+        fail(f"Enable {plan.gateway_unit} at boot before closing direct SSH.")
+
+
+def connection_key(pair):
+    return json.dumps(pair, separators=(",", ":"))
+
+
+def fresh_ssh(plan, seen, ssh_connection, sockets):
+    try:
+        first_ip, first_port, second_ip, second_port = ssh_connection.split()
+        pair = endpoint(f"{first_ip}:{first_port}"), endpoint(f"{second_ip}:{second_port}")
+    except ValueError:
+        fail("Run this command inside a new SSH login through BlockPost and preserve SSH_CONNECTION with sudo.")
+    # Check both halves of the real socket: the Gateway owns the client side and
+    # the current authenticated sshd session is an ancestor owning the server side.
+    current = gateway_connections(plan, sockets)
+    if pair not in current or not (sockets.get(pair[::-1], set()) & ssh_ancestors()):
+        fail("This SSH session is not connected through the selected local Gateway service.")
+    if connection_key(pair) in seen:
+        fail("Open another SSH connection through BlockPost with ControlPath=none before continuing.")
+    return sorted(map(connection_key, current))
+
+
+class Wizard:
+    def __init__(self, runtime=RUNTIME, dropin=DROPIN, executable=None):
+        self.runtime, self.dropin = runtime, dropin
+        self.state_path = runtime / "pending.json"
+        self.executable = executable or Path(__file__).resolve()
+
+    @contextmanager
+    def locked(self):
+        self.runtime.mkdir(mode=0o700, exist_ok=True)
+        root_owned(self.runtime, stat.S_ISDIR, private=True)
+        fd = os.open(self.runtime / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def state(self):
+        if not present(self.state_path):
+            return None
+        root_owned(self.state_path, stat.S_ISREG, private=True)
+        return json.loads(self.state_path.read_text(encoding="utf-8"))
+
+    def save_state(self, plan, phase, seen, expires):
+        atomic_write(self.state_path, json.dumps({"plan": asdict(plan), "phase": phase,
+                                                   "seen": seen, "expires": expires}) + "\n", replace=True)
+
+    def dropin_text(self, plan):
+        restore = f"/usr/bin/python3 {self.executable} _restore {plan.identifier}"
+        return (f"{MARKER}{json.dumps(asdict(plan), separators=(',', ':'))}\n"
+                f"[Service]\nExecStartPost={restore}\nExecReload={restore}\n")
+
+    def committed(self):
+        if not present(self.dropin):
+            return None
+        root_owned(self.dropin, stat.S_ISREG)
+        contents = self.dropin.read_text(encoding="utf-8")
+        first = contents.splitlines()[0] if contents else ""
+        if not first.startswith(MARKER):
+            fail(f"The configured drop-in is not owned by BlockPost: {self.dropin}")
+        plan = Plan.decode(json.loads(first[len(MARKER):]))
+        if contents != self.dropin_text(plan):
+            fail(f"The BlockPost drop-in has been edited: {self.dropin}")
+        return plan
+
+    def table_entries(self, plan):
+        tables = json.loads(command("nft", "-j", "list", "tables", "inet").stdout)["nftables"]
+        if not any(item.get("table", {}).get("name") == plan.table for item in tables):
+            return []
+        entries = json.loads(command("nft", "-j", "list", "table", "inet", plan.table).stdout)["nftables"]
+        chains = [item["chain"] for item in entries if "chain" in item]
+        rules = [item["rule"] for item in entries if "rule" in item]
+        sets = [item["set"] for item in entries if "set" in item]
+        if (len(chains) != 1 or len(rules) != 1 or len(sets) > 1 or len(entries) != 4 + len(sets)
+                or any(entry.get("name") != "trial" for entry in sets)
+                or chains[0].get("name") != "ingress" or chains[0].get("hook") != "input"
+                or chains[0].get("type") != "filter" or chains[0].get("policy") != "accept"
+                or rules[0].get("chain") != "ingress" or rules[0].get("comment") != plan.comment):
+            fail(f"Refusing to modify an unexpected nftables table: {plan.table}")
+        return entries
+
+    def installed_program(self):
+        # Both systemd workers execute this file as root after the SSH session exits.
+        if self.executable != INSTALLED:
+            fail(f"Install and run the helper at {INSTALLED}.")
+        root_owned(self.executable, stat.S_ISREG)
+        for parent in self.executable.parents:
+            root_owned(parent, stat.S_ISDIR)
+
+    def prepare(self, args):
+        if self.committed() or self.state():
+            fail("A cutover already exists; use status or rollback first.")
+        plan = Plan.decode({"identifier": secrets.token_hex(12), "port": args.port,
+                            "interfaces": args.interface, "gateway_unit": args.gateway_unit,
+                            "rollback_seconds": args.rollback_seconds})
+        interfaces = {name for _, name in socket.if_nameindex()}
+        if not set(plan.interfaces).issubset(interfaces):
+            fail("Select existing external ingress interfaces by exact name.")
+        if (command("systemctl", "is-enabled", "nftables.service", check=False).stdout.strip() != "enabled"
+                or command("systemctl", "is-active", "nftables.service", check=False).stdout.strip() != "active"
+                or command("systemctl", "show", "--property=CanReload", "--value", "nftables.service").stdout.strip() != "yes"):
+            fail("This wizard requires an enabled, active nftables.service with reload support.")
+        if any(command("systemctl", "is-active", unit, check=False).returncode == 0
+               for unit in ("firewalld.service", "ufw.service")):
+            fail("Use this wizard with native nftables, with firewalld and UFW inactive.")
+        require_gateway_enabled(plan)
+        seen = sorted(map(connection_key, gateway_connections(plan, established_sockets())))
+        command("nft", "-c", "-f", "-", data=plan.rules(trial_seconds=plan.rollback_seconds))
+        self.save_state(plan, "prepared", seen, time.monotonic() + PREPARE_SECONDS)
+        print(f"Prepared TCP {plan.port} on {', '.join(plan.interfaces)}. Firewall rules are unchanged.")
+        print("Keep this session open. Make a new SSH login through BlockPost and run apply there.")
+
+    def require_phase(self, phase):
+        state = self.state()
+        if not state or state["phase"] != phase:
+            fail(f"Expected a {phase} cutover; see status.")
+        if state["expires"] <= time.monotonic():
+            fail("The approval window expired. Check status and run rollback before retrying.")
+        return Plan.decode(state["plan"]), state
+
+    def apply(self, ssh_connection):
+        plan, state = self.require_phase("prepared")
+        if self.committed() or self.table_entries(plan):
+            fail("The target already has a BlockPost SSH cutover.")
+        fresh_ssh(plan, state["seen"], ssh_connection, established_sockets())
+        expires = time.monotonic() + plan.rollback_seconds
+        self.save_state(plan, "arming", [], expires)
+        # Arm the independent watchdog before touching the firewall. The runtime
+        # table is not restored on boot until a second fresh SSH login confirms it.
+        try:
+            command("systemd-run", "--quiet", f"--unit={plan.timer}",
+                    f"--on-active={plan.rollback_seconds}s", "--timer-property=AccuracySec=1s",
+                    "--property=Type=oneshot", "--property=Restart=on-failure", "--property=RestartSec=2s",
+                    "/usr/bin/python3", str(self.executable), "_timeout", plan.identifier)
+            command("systemctl", "is-active", "--quiet", plan.timer + ".timer")
+            remaining = int(expires - time.monotonic())
+            if remaining < 1:
+                fail("The approval window expired before the firewall could be changed.")
+            command("nft", "-f", "-", data=plan.rules(trial_seconds=remaining))
+            # Take this snapshot after the rule is live, excluding even sessions
+            # opened concurrently with its installation from the second proof.
+            seen = sorted(map(connection_key, gateway_connections(plan, established_sockets())))
+            self.save_state(plan, "pending", seen, expires)
+        except (CutoverError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+            self.rollback()
+            raise
+        print(f"Trial active for {plan.rollback_seconds} seconds. New direct SSH connections are blocked on the selected interfaces.")
+        print("Verify direct access is blocked from outside and open another new SSH login through BlockPost to confirm.")
+
+    def confirm(self, ssh_connection):
+        plan, state = self.require_phase("pending")
+        command("systemctl", "is-active", "--quiet", plan.timer + ".timer")
+        require_gateway_enabled(plan)
+        fresh_ssh(plan, state["seen"], ssh_connection, established_sockets())
+        entries = self.table_entries(plan)
+        if not any(item.get("set", {}).get("elem") for item in entries) or self.committed():
+            fail("The trial firewall rule is missing or the cutover is already committed.")
+        root_owned(self.dropin.parent.parent, stat.S_ISDIR)
+        self.dropin.parent.mkdir(mode=0o755, exist_ok=True)
+        root_owned(self.dropin.parent, stat.S_ISDIR)
+        if state["expires"] <= time.monotonic():
+            fail("The approval window expired before the cutover could be committed.")
+        # Add to nftables startup/reload without overwriting its existing configuration.
+        try:
+            atomic_write(self.dropin, self.dropin_text(plan))
+            command("nft", "-f", "-", data=plan.rules(replace=True))
+            command("systemctl", "daemon-reload")
+        except (CutoverError, OSError, subprocess.SubprocessError):
+            self.rollback()
+            raise
+        self.state_path.unlink()
+        command("systemctl", "stop", plan.timer + ".timer", check=False)
+        print("Cutover confirmed. The rule persists through nftables reloads and reboots. Run rollback from a working administrative session to remove it.")
+
+    def rollback(self, timer_identifier=None):
+        state = self.state()
+        if timer_identifier and (not state or state["phase"] not in {"arming", "pending"}
+                                 or state["plan"]["identifier"] != timer_identifier):
+            return
+        committed = self.committed()
+        plan = Plan.decode(state["plan"]) if state else committed
+        if not plan:
+            print("No active SSH cutover.")
+            return
+        if committed and committed != plan:
+            fail("The saved cutover does not match the nftables drop-in.")
+        exists = bool(self.table_entries(plan))
+        if exists:
+            command("nft", "delete", "table", "inet", plan.table)
+        if committed:
+            self.dropin.unlink()
+            command("systemctl", "daemon-reload")
+        self.state_path.unlink(missing_ok=True)
+        if timer_identifier is None and state and state["phase"] in {"arming", "pending"}:
+            command("systemctl", "stop", plan.timer + ".timer", check=False)
+        print("BlockPost SSH cutover removed. The previous firewall rules apply again.")
+
+    def restore(self, identifier):
+        plan = self.committed()
+        if plan and plan.identifier == identifier:
+            command("nft", "-f", "-", data=plan.rules(replace=bool(self.table_entries(plan))))
+
+    def status(self):
+        state, committed = self.state(), self.committed()
+        if state:
+            plan = Plan.decode(state["plan"])
+            remaining = max(0, int(state["expires"] - time.monotonic()))
+            active = bool(self.table_entries(plan))
+            print(f"{state['phase']}: TCP {plan.port}; firewall rule active={active}; {remaining}s left.")
+        elif committed:
+            active = bool(self.table_entries(committed))
+            print(f"committed: TCP {committed.port}; firewall rule active={active}.")
+        else:
+            print("No active SSH cutover.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    prepare = actions.add_parser("prepare", help="check prerequisites and prepare a fresh SSH proof")
+    prepare.add_argument("--port", type=int, default=22, help="local sshd TCP port (default 22)")
+    prepare.add_argument("--interface", action="append", required=True, help="external ingress interface; repeat as needed")
+    prepare.add_argument("--gateway-unit", default="blockpost-gateway.service")
+    prepare.add_argument("--rollback-seconds", type=int, default=120, help="trial duration, 30–900 seconds (default 120)")
+    actions.add_parser("apply", help="verify a new tunneled SSH session and start a timed trial")
+    confirm = actions.add_parser("confirm", help="verify a second tunneled SSH login and persist the rule")
+    confirm.add_argument("--external-check-ok", action="store_true", required=True,
+                         help="acknowledge a separate check that direct public SSH is blocked")
+    actions.add_parser("rollback", help="remove the trial or committed rule")
+    actions.add_parser("status", help="show the cutover status")
+    actions.add_parser("_timeout").add_argument("identifier")
+    actions.add_parser("_restore").add_argument("identifier")
+    args = parser.parse_args()
+    if sys.platform != "linux" or os.geteuid() != 0:
+        fail("Run as root on Linux with systemd and nftables.")
+    wizard = Wizard()
+    wizard.installed_program()
+    connection = os.environ.get("SSH_CONNECTION", "")
+    with wizard.locked():
+        if args.action == "prepare":
+            wizard.prepare(args)
+        elif args.action == "apply":
+            wizard.apply(connection)
+        elif args.action == "confirm":
+            wizard.confirm(connection)
+        elif args.action == "rollback":
+            wizard.rollback()
+        elif args.action == "status":
+            wizard.status()
+        elif args.action == "_timeout":
+            wizard.rollback(args.identifier)
+        else:
+            wizard.restore(args.identifier)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (CutoverError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"BlockPost SSH cutover: {error}", file=sys.stderr)
+        sys.exit(1)

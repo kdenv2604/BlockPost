@@ -41,6 +41,8 @@ Define the `gateway` shell function from the [deployment guide](../DEPLOY.md#gat
 2. Run `gateway learning introduce /etc/blockpost-gateway/peer.json` on the sending gateway. Repeat with the gateways reversed to grant access in both directions.
 3. Let the window expire or close it with `gateway learning disable`. Previously enrolled gateways keep access to the configured local TCP route.
 
+[Move SSH behind BlockPost](../SSH-CUTOVER.md) with a timed firewall trial and automatic rollback.
+
 ## Build and license
 
 Run `dotnet build BlockPost.slnx -c Release` with the .NET 10 SDK. Windows source builds also require Go 1.26.4 in `PATH`. BlockPost's own code is under MIT. [License](../../LICENSE) · [Third-party components](../THIRD-PARTY.md)
