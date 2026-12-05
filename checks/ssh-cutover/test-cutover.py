@@ -61,8 +61,12 @@ class TransactionTests(unittest.TestCase):
         root = Path(directory.name)
         self.plan = cutover.Plan("b" * 24, 22, ("eth0",), "blockpost-gateway.service", 30)
         self.wizard = cutover.Wizard(root, root / "system/nftables.service.d/test.conf", Path("/bin/test-cutover"))
+        self.config = Path("/etc/nftables.conf")
+        self.wizard.dropin.parent.mkdir(parents=True)
+        self.wizard.dropin.write_text(self.wizard.dropin_text(self.plan, self.config, False), encoding="utf-8")
         self.wizard.installed_program = Mock()
         self.wizard.table_entries = Mock(return_value=[])
+        self.wizard.verify_hook = Mock()
         self.events = []
         self.nft_script = ""
         self.state = {"phase": "prepared", "plan": cutover.asdict(self.plan), "seen": [], "expires": 100}
@@ -111,7 +115,7 @@ class TransactionTests(unittest.TestCase):
         self.wizard.table_entries.return_value = [{"set": {"name": "trial"}}]
         with self.assertRaisesRegex(cutover.CutoverError, "trial firewall rule is missing"):
             self.wizard.confirm("fixture")
-        self.assertFalse(self.wizard.dropin.exists())
+        self.assertIsNone(self.wizard.committed())
 
     def test_timer_failure_leaves_firewall_alone(self):
         self.fail_timer = True
@@ -129,13 +133,37 @@ class TransactionTests(unittest.TestCase):
 
     def test_rollback_retains_commit_if_firewall_delete_fails(self):
         self.state = None
-        self.wizard.dropin.parent.mkdir(parents=True)
-        self.wizard.dropin.write_text(self.wizard.dropin_text(self.plan), encoding="utf-8")
+        self.wizard.dropin.write_text(self.wizard.dropin_text(self.plan, self.config), encoding="utf-8")
         self.wizard.table_entries.return_value = ["fixture"]
         self.fail_delete = True
         with self.assertRaises(subprocess.TimeoutExpired):
             self.wizard.rollback()
         self.assertTrue(self.wizard.dropin.is_file())
+
+    def test_committed_reload_combines_the_base_and_guard(self):
+        self.state = None
+        self.wizard.dropin.write_text(self.wizard.dropin_text(self.plan, self.config), encoding="utf-8")
+        self.wizard.nft_load = Mock()
+        self.wizard.load(self.config)
+        self.wizard.nft_load.assert_called_once()
+        path, batch = self.wizard.nft_load.call_args.args
+        self.assertEqual(path, self.config)
+        self.assertTrue(batch.startswith(f'include "{self.config}"\n'))
+        self.assertIn(f"add table inet {self.plan.table}\ndelete table inet {self.plan.table}\n", batch)
+        self.assertIn("tcp dport 22 tcp flags & (syn | ack) == syn drop", batch)
+
+    def test_reload_neither_restarts_nor_revives_a_trial(self):
+        self.wizard.apply("fixture")
+        self.wizard.nft_load = Mock()
+        self.wizard.table_entries.return_value = ["fixture"]
+        cutover.time.monotonic.return_value = 22
+        self.wizard.load(self.config)
+        self.assertIn("22 timeout 8s", self.wizard.nft_load.call_args.args[1])
+        cutover.time.monotonic.return_value = 31
+        self.wizard.load(self.config)
+        batch = self.wizard.nft_load.call_args.args[1]
+        self.assertIn(f"delete table inet {self.plan.table}", batch)
+        self.assertNotIn("add rule", batch)
 
 
 if __name__ == "__main__":

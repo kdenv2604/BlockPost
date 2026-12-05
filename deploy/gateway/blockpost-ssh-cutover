@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Optional
 
 
 RUNTIME = Path("/run/blockpost-ssh-cutover")
@@ -119,8 +120,10 @@ class Plan:
         if trial_seconds is not None:
             # The kernel stops matching this port at expiry even if the systemd
             # watchdog cannot run or is waiting for the transaction lock.
+            milliseconds = max(1, int(trial_seconds * 1000))
+            timeout = f"{milliseconds // 1000}s" if milliseconds % 1000 == 0 else f"{milliseconds}ms"
             trial_set = (f"add set inet {self.table} trial {{ type inet_service; flags timeout; "
-                         f"elements = {{ {self.port} timeout {trial_seconds}s }}; }}\n")
+                         f"elements = {{ {self.port} timeout {timeout} }}; }}\n")
             destination = "@trial"
         # Drop new TCP handshakes. Existing SSH can carry the rollback command
         # even on hosts that did not have conntrack enabled before the cutover.
@@ -206,6 +209,46 @@ def fresh_ssh(plan, seen, ssh_connection, sockets):
     return sorted(map(connection_key, current))
 
 
+@dataclass(frozen=True)
+class ManagedReload:
+    plan: Plan
+    config: Optional[Path]
+    confirmed: bool
+
+
+def config_path(value):
+    if not isinstance(value, str) or not re.fullmatch(r"/[A-Za-z0-9_./+@-]+", value):
+        fail("The native nftables service must load a simple absolute configuration path.")
+    return Path(value)
+
+
+def service_arguments(property_name):
+    value = command("systemctl", "show", f"--property={property_name}", "--value", "nftables.service").stdout.strip()
+    match = re.fullmatch(r"\{\s*path=([^;]+?)\s*;\s*argv\[\]=([^;]+?)\s*;\s*ignore_errors=no\s*;[^{}]*\}", value)
+    if not match or match[2].split()[0] != match[1]:
+        fail(f"Expected a single, native {property_name} command in nftables.service.")
+    return match[2].split()
+
+
+def native_config():
+    start, reload = service_arguments("ExecStart"), service_arguments("ExecReload")
+    nft = shutil.which("nft", path=SYSTEM_PATH)
+    if not nft or start != reload or len(start) != 3 or start[1] != "-f" or Path(start[0]).resolve() != Path(nft).resolve():
+        fail("The native start and reload commands must both load the same file with nft -f.")
+    return config_path(start[2])
+
+
+def config_batch(config, plan=None, trial_seconds=None, remove=False):
+    script = f'include "{config}"\n'
+    if plan:
+        # The administrator's batch may flush the ruleset or leave this table
+        # intact. Normalizing the table in the same transaction handles both.
+        script += f"add table inet {plan.table}\n"
+        script += (f"delete table inet {plan.table}\n" if remove
+                   else plan.rules(replace=True, trial_seconds=trial_seconds))
+    return script
+
+
 class Wizard:
     def __init__(self, runtime=RUNTIME, dropin=DROPIN, executable=None):
         self.runtime, self.dropin = runtime, dropin
@@ -231,12 +274,18 @@ class Wizard:
         atomic_write(self.state_path, json.dumps({"plan": asdict(plan), "phase": phase,
                                                    "seen": seen, "expires": expires}) + "\n", replace=True)
 
-    def dropin_text(self, plan):
-        restore = f"/usr/bin/python3 {self.executable} _restore {plan.identifier}"
-        return (f"{MARKER}{json.dumps(asdict(plan), separators=(',', ':'))}\n"
-                f"[Service]\nExecStartPost={restore}\nExecReload={restore}\n")
+    def dropin_text(self, plan, config=None, confirmed=True):
+        value = asdict(plan)
+        if config is None:
+            restore = f"/usr/bin/python3 {self.executable} _restore {plan.identifier}"
+            service = f"ExecStartPost={restore}\nExecReload={restore}\n"
+        else:
+            value.update(config=str(config), confirmed=confirmed)
+            load = " ".join(self.load_arguments(config))
+            service = f"ExecStart=\nExecStart={load}\nExecReload=\nExecReload={load}\n"
+        return f"{MARKER}{json.dumps(value, separators=(',', ':'))}\n[Service]\n{service}"
 
-    def committed(self):
+    def managed(self):
         if not present(self.dropin):
             return None
         root_owned(self.dropin, stat.S_ISREG)
@@ -244,10 +293,37 @@ class Wizard:
         first = contents.splitlines()[0] if contents else ""
         if not first.startswith(MARKER):
             fail(f"The configured drop-in is not owned by BlockPost: {self.dropin}")
-        plan = Plan.decode(json.loads(first[len(MARKER):]))
-        if contents != self.dropin_text(plan):
+        value = json.loads(first[len(MARKER):])
+        plan = Plan.decode(value)
+        config = config_path(value["config"]) if "config" in value else None
+        confirmed = value.get("confirmed", True)
+        if not isinstance(confirmed, bool) or contents != self.dropin_text(plan, config, confirmed):
             fail(f"The BlockPost drop-in has been edited: {self.dropin}")
-        return plan
+        return ManagedReload(plan, config, confirmed)
+
+    def committed(self):
+        managed = self.managed()
+        return managed.plan if managed and managed.confirmed else None
+
+    def load_arguments(self, config):
+        return ["/usr/bin/python3", str(self.executable), "_load", str(config)]
+
+    def verify_hook(self, config):
+        expected = self.load_arguments(config)
+        if any(service_arguments(name) != expected for name in ("ExecStart", "ExecReload")):
+            fail("The effective nftables service is not using the atomic start and reload commands.")
+        if command("systemctl", "is-active", "nftables.service", check=False).stdout.strip() != "active":
+            fail("Wait for the current nftables service operation to finish before proceeding.")
+
+    def write_dropin(self, plan, config, confirmed):
+        root_owned(self.dropin.parent.parent, stat.S_ISDIR)
+        self.dropin.parent.mkdir(mode=0o755, exist_ok=True)
+        root_owned(self.dropin.parent, stat.S_ISDIR)
+        atomic_write(self.dropin, self.dropin_text(plan, config, confirmed), replace=confirmed)
+
+    def nft_load(self, config, batch, check=False):
+        root_owned(config, stat.S_ISREG)
+        command("nft", *(("-c",) if check else ()), "-I", str(config.parent), "-f", "-", data=batch)
 
     def table_entries(self, plan):
         tables = json.loads(command("nft", "-j", "list", "tables", "inet").stdout)["nftables"]
@@ -274,7 +350,7 @@ class Wizard:
             root_owned(parent, stat.S_ISDIR)
 
     def prepare(self, args):
-        if self.committed() or self.state():
+        if self.managed() or self.state():
             fail("A cutover already exists; use status or rollback first.")
         plan = Plan.decode({"identifier": secrets.token_hex(12), "port": args.port,
                             "interfaces": args.interface, "gateway_unit": args.gateway_unit,
@@ -291,8 +367,20 @@ class Wizard:
             fail("Use this wizard with native nftables, with firewalld and UFW inactive.")
         require_gateway_enabled(plan)
         seen = sorted(map(connection_key, gateway_connections(plan, established_sockets())))
-        command("nft", "-c", "-f", "-", data=plan.rules(trial_seconds=plan.rollback_seconds))
-        self.save_state(plan, "prepared", seen, time.monotonic() + PREPARE_SECONDS)
+        config = native_config()
+        self.nft_load(config, config_batch(config, plan, plan.rollback_seconds), check=True)
+        # Install the combined loader before arming the trial. A reload that
+        # was already running must finish before apply can change the firewall.
+        try:
+            self.write_dropin(plan, config, confirmed=False)
+            command("systemctl", "daemon-reload")
+            self.verify_hook(config)
+            self.save_state(plan, "prepared", seen, time.monotonic() + PREPARE_SECONDS)
+        except (CutoverError, OSError, subprocess.SubprocessError):
+            managed = self.managed()
+            if managed and managed.plan == plan:
+                self.rollback()
+            raise
         print(f"Prepared TCP {plan.port} on {', '.join(plan.interfaces)}. Firewall rules are unchanged.")
         print("Keep this session open. Make a new SSH login through BlockPost and run apply there.")
 
@@ -306,8 +394,10 @@ class Wizard:
 
     def apply(self, ssh_connection):
         plan, state = self.require_phase("prepared")
-        if self.committed() or self.table_entries(plan):
+        managed = self.managed()
+        if not managed or managed.plan != plan or not managed.config or managed.confirmed or self.table_entries(plan):
             fail("The target already has a BlockPost SSH cutover.")
+        self.verify_hook(managed.config)
         fresh_ssh(plan, state["seen"], ssh_connection, established_sockets())
         expires = time.monotonic() + plan.rollback_seconds
         self.save_state(plan, "arming", [], expires)
@@ -339,18 +429,18 @@ class Wizard:
         require_gateway_enabled(plan)
         fresh_ssh(plan, state["seen"], ssh_connection, established_sockets())
         entries = self.table_entries(plan)
-        if not any(item.get("set", {}).get("elem") for item in entries) or self.committed():
+        managed = self.managed()
+        if (not any(item.get("set", {}).get("elem") for item in entries) or not managed
+                or managed.plan != plan or not managed.config or managed.confirmed):
             fail("The trial firewall rule is missing or the cutover is already committed.")
-        root_owned(self.dropin.parent.parent, stat.S_ISDIR)
-        self.dropin.parent.mkdir(mode=0o755, exist_ok=True)
-        root_owned(self.dropin.parent, stat.S_ISDIR)
+        self.verify_hook(managed.config)
         if state["expires"] <= time.monotonic():
             fail("The approval window expired before the cutover could be committed.")
-        # Add to nftables startup/reload without overwriting its existing configuration.
+        # The effective commands stay the same. Recording confirmation makes
+        # the same loader restore the permanent rule after a reboot.
         try:
-            atomic_write(self.dropin, self.dropin_text(plan))
+            self.write_dropin(plan, managed.config, confirmed=True)
             command("nft", "-f", "-", data=plan.rules(replace=True))
-            command("systemctl", "daemon-reload")
         except (CutoverError, OSError, subprocess.SubprocessError):
             self.rollback()
             raise
@@ -363,17 +453,17 @@ class Wizard:
         if timer_identifier and (not state or state["phase"] not in {"arming", "pending"}
                                  or state["plan"]["identifier"] != timer_identifier):
             return
-        committed = self.committed()
-        plan = Plan.decode(state["plan"]) if state else committed
+        managed = self.managed()
+        plan = Plan.decode(state["plan"]) if state else managed.plan if managed else None
         if not plan:
             print("No active SSH cutover.")
             return
-        if committed and committed != plan:
+        if managed and managed.plan != plan:
             fail("The saved cutover does not match the nftables drop-in.")
         exists = bool(self.table_entries(plan))
         if exists:
             command("nft", "delete", "table", "inet", plan.table)
-        if committed:
+        if managed:
             self.dropin.unlink()
             command("systemctl", "daemon-reload")
         self.state_path.unlink(missing_ok=True)
@@ -386,16 +476,39 @@ class Wizard:
         if plan and plan.identifier == identifier:
             command("nft", "-f", "-", data=plan.rules(replace=bool(self.table_entries(plan))))
 
+    def load(self, config):
+        managed = self.managed()
+        if not managed:
+            # A service job can still have the managed command queued when
+            # rollback removes the drop-in. Load only the original rules then.
+            self.nft_load(config, config_batch(config))
+            return
+        if managed.config != config:
+            fail("The nftables configuration does not match the BlockPost drop-in.")
+        plan = managed.plan
+        exists = bool(self.table_entries(plan))
+        state = self.state()
+        if state and Plan.decode(state["plan"]) != plan:
+            fail("The trial and the nftables drop-in do not match.")
+        if managed.confirmed:
+            batch = config_batch(config, plan)
+        elif state and state["phase"] in {"arming", "pending"} and state["expires"] > time.monotonic():
+            batch = config_batch(config, plan, state["expires"] - time.monotonic())
+        else:
+            batch = config_batch(config, plan if exists else None, remove=True)
+        self.nft_load(config, batch)
+
     def status(self):
-        state, committed = self.state(), self.committed()
+        state, managed = self.state(), self.managed()
         if state:
             plan = Plan.decode(state["plan"])
             remaining = max(0, int(state["expires"] - time.monotonic()))
             active = bool(self.table_entries(plan))
             print(f"{state['phase']}: TCP {plan.port}; firewall rule active={active}; {remaining}s left.")
-        elif committed:
-            active = bool(self.table_entries(committed))
-            print(f"committed: TCP {committed.port}; firewall rule active={active}.")
+        elif managed:
+            active = bool(self.table_entries(managed.plan))
+            phase = "committed" if managed.confirmed else "inactive"
+            print(f"{phase}: TCP {managed.plan.port}; firewall rule active={active}.")
         else:
             print("No active SSH cutover.")
 
@@ -416,6 +529,7 @@ def main():
     actions.add_parser("status", help="show the cutover status")
     actions.add_parser("_timeout").add_argument("identifier")
     actions.add_parser("_restore").add_argument("identifier")
+    actions.add_parser("_load").add_argument("config")
     args = parser.parse_args()
     if sys.platform != "linux" or os.geteuid() != 0:
         fail("Run as root on Linux with systemd and nftables.")
@@ -435,8 +549,10 @@ def main():
             wizard.status()
         elif args.action == "_timeout":
             wizard.rollback(args.identifier)
-        else:
+        elif args.action == "_restore":
             wizard.restore(args.identifier)
+        else:
+            wizard.load(config_path(args.config))
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ Use the cutover helper on Linux to block new direct SSH connections after verify
 ## Before you begin
 
 - Set up [BlockPost Gateway](DEPLOY.md) and a trusted client that can open an authenticated SSH session through it. Enable the Gateway service at boot. Its systemd main process must connect directly to the local SSH daemon on `127.0.0.1` or `::1`. Use a separate public TCP port for the Gateway.
-- Use a Linux host with systemd, Python 3.9 or later at `/usr/bin/python3`, `nft` from nftables, and `ss` from iproute2. The native `nftables.service` must be enabled, active, and reloadable. The helper requires an existing native nftables setup with firewalld and UFW inactive.
+- Use a Linux host with systemd, Python 3.9 or later at `/usr/bin/python3`, `nft` from nftables, and `ss` from iproute2. The native `nftables.service` must be enabled and active, with a single `nft -f /absolute/path` command for both start and reload that loads the same file. The helper requires an existing native nftables setup with firewalld and UFW inactive.
 - Keep a provider console or equivalent recovery access available. Identify every ingress interface carrying direct SSH connections you want to close. Include the interfaces carrying IPv6, which may differ from the IPv4 interfaces. Check the names with `ip -brief addr`.
 - From an external client that currently has direct SSH access, check that a fresh TCP connection reaches each public address on the SSH port. Use the same external client and addresses for the checks during the trial.
 
@@ -72,4 +72,6 @@ If the checks fail or you cannot complete them in time, let the trial expire or 
 sudo /usr/local/sbin/blockpost-ssh-cutover rollback
 ```
 
-Confirmation installs a systemd drop-in for `nftables.service`. The service restores the cutover rule on boot and after `sudo systemctl reload nftables.service`. If the service configuration flushes the ruleset during reload, the restore hook reapplies the rule in a second transaction. After a reload or reboot, check `status`, repeat a fresh tunneled SSH login, and recheck direct access. Keep the helper installed to preserve the restore hook. To undo a confirmed cutover, run `rollback` to remove both its firewall rule and the drop-in. After confirmation, if the Gateway becomes unavailable, use your recovery console to run `rollback`.
+Preparation installs a systemd drop-in for `nftables.service`. Use `sudo systemctl reload nftables.service` when you change the firewall. The helper loads the original firewall configuration and the SSH guard in one nftables transaction, including when the configuration contains `flush ruleset`. During a trial, reload retains the time left in the original rollback window. An invalid reload leaves the running rules in place.
+
+The service also loads the confirmed rule at startup. A separate service stop that flushes rules or a direct invocation of `nft -f` can bypass the managed transaction. After a reload or reboot, check `status`, repeat a fresh tunneled SSH login, and recheck direct access. Keep the helper installed. To undo a prepared, trial or confirmed cutover, run `rollback` to restore the native service commands and remove the cutover rule if present. If the Gateway becomes unavailable, run `rollback` from your recovery console.
