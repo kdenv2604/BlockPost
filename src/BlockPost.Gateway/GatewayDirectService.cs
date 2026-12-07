@@ -122,9 +122,16 @@ internal static class GatewayDirectService
                 bridge.Socket.Dispose();
             foreach (var process in processes)
             {
-                try { if (!process.HasExited) process.Kill(); }
-                catch (InvalidOperationException) when (process.HasExited) { }
-                try { await process.WaitForExitAsync().WaitAsync(timeout); }
+                try
+                {
+                    try { if (!process.HasExited) process.Kill(); }
+                    catch (InvalidOperationException) when (process.HasExited) { }
+                    // При остановке не заводим второй асинхронный обработчик Exited.
+                    // На Unix отмена наблюдателя и повторная подписка могут разминуться с выходом помощника.
+                    int milliseconds = (int)Math.Clamp(Math.Ceiling(timeout.TotalMilliseconds), 1, int.MaxValue);
+                    if (!await Task.Run(() => process.WaitForExit(milliseconds)))
+                        throw new IOException("Помощник транспорта не завершился после остановки шлюза.");
+                }
                 finally { process.Dispose(); }
             }
             try { await Task.WhenAll(loops); }
