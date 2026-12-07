@@ -6,7 +6,7 @@ using System.Security.Authentication;
 
 internal static class GatewayOutboundTransport
 {
-    public static async Task<WebSocket> ConnectAsync(Uri? quic, Uri? wss, Uri? tcp, string? quicHelper,
+    public static async Task<OutboundCarrier> ConnectAsync(Uri? quic, Uri? wss, Uri? tcp, string? quicHelper,
         TimeSpan perTransportTimeout, CancellationToken stopping)
     {
         RequireEndpoint(quic, "quic", "");
@@ -51,7 +51,7 @@ internal static class GatewayOutboundTransport
         throw new IOException("No configured outbound transport is reachable.", lastFailure);
     }
 
-    private static async Task<WebSocket> ConnectOneAsync(Uri endpoint, string? quicHelper, CancellationToken token)
+    private static async Task<OutboundCarrier> ConnectOneAsync(Uri endpoint, string? quicHelper, CancellationToken token)
     {
         string command = endpoint.Scheme switch
         {
@@ -63,9 +63,10 @@ internal static class GatewayOutboundTransport
         var stream = await OpenCarrierAsync(endpoint, quicHelper, command, token);
         try
         {
-            return endpoint.Scheme == "wss"
+            var socket = endpoint.Scheme == "wss"
                 ? await UpgradeWebSocketAsync(endpoint, stream, token)
                 : CreateStreamWebSocket(stream);
+            return new OutboundCarrier(socket, stream);
         }
         catch
         {
@@ -202,6 +203,27 @@ internal static class GatewayOutboundTransport
     }
 
     private sealed class TransportUnavailableException(string message, Exception? inner = null) : IOException(message, inner);
+
+    internal sealed class OutboundCarrier(WebSocket socket, QuicPipeStream transport) : IDisposable
+    {
+        public WebSocket Socket { get; } = socket;
+
+        public async Task CompleteAsync(TimeSpan timeout, CancellationToken token)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(timeout);
+            // Последние кадры могут оставаться в stdin внешнего помощника после
+            // завершения внутреннего TLS. Даём помощнику передать их, затем ждём его выхода.
+            await transport.CloseWriteAsync().AsTask().WaitAsync(deadline.Token);
+            await transport.WaitForSuccessfulExitAsync(deadline.Token);
+        }
+
+        public void Dispose()
+        {
+            try { Socket.Dispose(); }
+            finally { transport.Dispose(); }
+        }
+    }
 
     internal sealed class QuicPipeStream : Stream
     {

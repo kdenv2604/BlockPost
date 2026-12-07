@@ -15,9 +15,10 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
     private readonly Task _tunnel;
     private readonly Task _ciphertextToCarrier;
     private readonly string _socketPath;
+    private readonly WebSocket _carrier;
 
     private GatewayHybridChannel(HelperStream helper, CancellationTokenSource lifetime,
-        NetworkStream bridge, Task tunnel, Task ciphertextToCarrier, string socketPath, byte[] identity)
+        NetworkStream bridge, Task tunnel, Task ciphertextToCarrier, string socketPath, WebSocket carrier, byte[] identity)
     {
         _helper = helper;
         _lifetime = lifetime;
@@ -25,13 +26,18 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
         _tunnel = tunnel;
         _ciphertextToCarrier = ciphertextToCarrier;
         _socketPath = socketPath;
+        _carrier = carrier;
         PeerIdentity = Convert.ToBase64String(identity);
     }
 
     public Stream Stream => _helper;
     public string PeerIdentity { get; }
     public ValueTask ShutdownWriteAsync() => _helper.CloseWriteAsync();
-    public void Abort() => _helper.Dispose();
+    public void Abort()
+    {
+        _carrier.Abort();
+        _helper.Dispose();
+    }
 
     public async Task CompleteAsync(TimeSpan timeout, CancellationToken token)
     {
@@ -95,16 +101,16 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
             if (expectedIdentity is not null &&
                 !string.Equals(expectedIdentity, Convert.ToBase64String(peer), StringComparison.Ordinal))
                 throw new AuthenticationException("Пара ключей шлюза не совпала с закреплённой.");
-            return new GatewayHybridChannel(process, lifetime, bridge, transport, ciphertextToCarrier, path, peer);
+            return new GatewayHybridChannel(process, lifetime, bridge, transport, ciphertextToCarrier, path, carrier, peer);
         }
         catch
         {
-            await CloseAsync(process, lifetime, bridge, transport, path);
+            await CloseAsync(process, lifetime, bridge, transport, path, carrier);
             throw;
         }
     }
 
-    public ValueTask DisposeAsync() => CloseAsync(_helper, _lifetime, _bridge, _tunnel, _socketPath);
+    public ValueTask DisposeAsync() => CloseAsync(_helper, _lifetime, _bridge, _tunnel, _socketPath, _carrier);
 
     private static HelperStream StartHelper(string executable, params string[] arguments)
     {
@@ -154,14 +160,17 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
     }
 
     private static async ValueTask CloseAsync(HelperStream? helper, CancellationTokenSource lifetime,
-        NetworkStream? bridge, Task transport, string path)
+        NetworkStream? bridge, Task transport, string path, WebSocket carrier)
     {
         using (lifetime)
         {
-            await lifetime.CancelAsync();
-            helper?.Dispose();
             try
             {
+                // После отказа WebSocket может остаться в чтении, которое одной отменой
+                // не закрывается. Размыкаем транспорт до ожидания обоих мостов.
+                carrier.Abort();
+                await lifetime.CancelAsync();
+                helper?.Dispose();
                 if (bridge is not null)
                     await bridge.DisposeAsync();
                 await transport;

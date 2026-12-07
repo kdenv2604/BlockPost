@@ -58,7 +58,7 @@ jobs:
         run: |
           stage=$(mktemp -d)
           mkdir -p "$stage/feed" "$stage/bin" "$stage/release/app/quic/linux-x64" "$stage/release/deploy/gateway"
-          cp -a "$RUNNER_TEMP/gateway/." "$stage/release/app/"
+          cp -a "$RUNNER_TEMP/gateway-app/." "$stage/release/app/"
           install -m 0755 "$RUNNER_TEMP/BlockPost.Quic" "$stage/release/app/quic/linux-x64/BlockPost.Quic"
           cp -a deploy/gateway/. "$stage/release/deploy/gateway/"
           version=$(dotnet "$stage/release/app/BlockPost.Gateway.dll" --version)

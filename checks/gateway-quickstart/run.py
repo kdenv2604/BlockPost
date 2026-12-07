@@ -14,6 +14,7 @@ import threading
 import time
 from contextlib import ExitStack
 from pathlib import Path
+from queue import Queue
 
 
 HOST = "127.0.0.1"
@@ -46,6 +47,8 @@ class Backend(socketserver.ThreadingTCPServer):
     def __init__(self):
         super().__init__((HOST, 0), Echo)
         self.requests = 0
+        self.close_write_first = False
+        self.received_after_eof = Queue()
         self.worker = threading.Thread(target=self.serve_forever, daemon=True)
 
     def __enter__(self):
@@ -66,6 +69,13 @@ class Echo(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(12)
         self.request.sendall(GREETING)
+        if self.server.close_write_first:
+            self.request.shutdown(socket.SHUT_WR)
+            received = bytearray()
+            while data := self.request.recv(16384):
+                received.extend(data)
+            self.server.received_after_eof.put(bytes(received))
+            return
         while data := self.request.recv(16384):
             self.request.sendall(data)
         self.request.sendall(TRAILER)
@@ -213,7 +223,7 @@ def exact(stream, length):
     return result
 
 
-def connect(gateway, authority, expected):
+def connect(gateway, authority, expected, *, backend_first=None):
     with socket.create_connection((HOST, gateway.proxy), timeout=12) as stream:
         stream.sendall(f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii"))
         header = bytearray()
@@ -223,8 +233,15 @@ def connect(gateway, authority, expected):
         assert int(header.split()[1]) == expected, (authority, header, expected)
         if expected != 200:
             return
-        # Сервер отправляет данные до запроса и после закрытия отправки на стороне клиента.
         assert exact(stream, len(GREETING)) == GREETING
+        if backend_first is not None:
+            assert stream.recv(1) == b""
+            payload = os.urandom(113)
+            stream.sendall(payload)
+            stream.shutdown(socket.SHUT_WR)
+            assert backend_first.received_after_eof.get(timeout=12) == payload
+            return
+        # Сервер отправляет данные и после закрытия отправки на стороне клиента.
         payload = os.urandom(48 * 1024)
         stream.sendall(payload)
         assert exact(stream, len(payload)) == payload
@@ -301,6 +318,14 @@ def run(args):
         connect(first, second.authority, 200)
         connect(second, first.authority, 200)
         print("PASS Оба маршрута работают с закреплёнными ключами после перезапуска", flush=True)
+
+        # Если сервер первым закрывает запись, клиент ещё может отправить данные.
+        second_backend.close_write_first = True
+        try:
+            connect(first, second.authority, 200, backend_first=second_backend)
+        finally:
+            second_backend.close_write_first = False
+        print("PASS Данные клиента дошли после того, как сервер первым закрыл отправку", flush=True)
 
         # Подменяем только адрес транспорта стенда. Прежняя привязка маршрута у клиента сохраняется.
         second.stop()

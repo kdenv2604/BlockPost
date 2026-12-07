@@ -142,7 +142,7 @@ def run_receiver(keys):
         "privateKeyFile": str(private_key),
         "quicHelper": None,
     })
-    os.environ["BLOCKPOST_DIRECT_CONFIG"] = str(direct)
+    os.environ.update(BLOCKPOST_DIRECT_CONFIG=str(direct), SSL_CERT_FILE=str(ca))
 
     with ThreadingHTTPServer(("127.0.0.1", 8080), DemoService) as service:
         worker = threading.Thread(target=service.serve_forever, daemon=True)

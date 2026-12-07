@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using BlockPost;
@@ -102,12 +101,12 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                 if (expected is not null && IsBlocked(expected))
                     throw new AuthenticationException("Ключ партнёра отозван.");
 
-                using WebSocket wire = await GatewayOutboundTransport.ConnectAsync(route.Quic, route.Wss, route.Tcp,
+                using var carrier = await GatewayOutboundTransport.ConnectAsync(route.Quic, route.Wss, route.Tcp,
                     helper, timeout, lifetime);
                 using var identity = loadIdentity();
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
                 handshake.CancelAfter(timeout);
-                await using var secure = await GatewayHybridChannel.AuthenticateAsync(wire, helper, exchangeSocket,
+                await using var secure = await GatewayHybridChannel.AuthenticateAsync(carrier.Socket, helper, exchangeSocket,
                     identity, expected, server: false, handshake.Token);
                 identity.Dispose();
                 if (IsBlocked(secure.PeerIdentity))
@@ -119,6 +118,7 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                 await ConfirmAsync(handshake.Token);
                 handshake.CancelAfter(Timeout.InfiniteTimeSpan);
                 await GatewaySecureTunnel.RelayAsync(secure, local, timeout, lifetime);
+                await carrier.CompleteAsync(timeout, lifetime);
             }
             catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error))
             {
