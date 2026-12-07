@@ -27,6 +27,8 @@ The expected response is `BlockPost demo OK`. The demo generates its own tempora
 
 Gateway includes systemd templates for Linux. It uses the host's ASP.NET Core Runtime 10 and SQLite 3.37 or newer with mutex support. [Gateway releases and SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
 
+**3.4.0 Unified** uses the same post-quantum tunnel profile as Gateway 1.4.0 and adds automatic gateway key rotation. Both managed DLLs in the distribution are obfuscated. Each of the seven platforms has a separate archive. [Download 3.4.0 Unified](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/tag/v3.4.0-unified)
+
 For a fresh Linux x64 or ARM64 host with systemd, run `sudo sh install.sh` in the repository root. The installer checks the published archive digest and prepares the gateway files, service account, and base configuration. Configure the route, trust, and vault credential before starting the service. [Deployment guide](../DEPLOY.md)
 
 Synchronize both clocks with NTP for certificate expiry checks. Gateway stores private keys in SQLite records encrypted with AES‑256‑GCM and loads the unlock key from a separate system credential.

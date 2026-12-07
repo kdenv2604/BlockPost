@@ -10,6 +10,8 @@ BlockPost, güvenilen düğümleri şifreli tünellerle birbirine bağlar ve yal
 
 Gateway, Linux için systemd şablonlarını içerir. Sistemde ASP.NET Core Runtime 10 ve mutex desteği olan SQLite 3.37 veya üzeri gerekir. [Gateway sürümleri ve SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
 
+**3.4.0 Unified**, Gateway 1.4.0 ile aynı kuantum sonrası tünel profilini kullanır ve ağ geçidi anahtarlarının otomatik olarak yenilenmesini sağlar. Dağıtımdaki iki yönetilen DLL de obfüske edilmiştir. Yedi platformun her biri için ayrı bir arşiv vardır. [3.4.0 Unified sürümünü indirin](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/tag/v3.4.0-unified)
+
 Sertifikaların geçerlilik süresini denetlemek için iki düğümün saatini NTP ile eşitleyin. Gateway, özel anahtarlarını SQLite içinde AES‑256‑GCM ile şifrelenmiş kayıtlar olarak saklar. Şifreyi açan anahtar ayrı bir sistem kimlik bilgisi olarak yüklenir.
 
 Yerel yardımcı program Windows x64 ve ARM64, Linux x64 ve ARM64 ve FreeBSD i386, x64 ve ARM64 üzerinde üç taşıma yöntemini ve iç kanalı destekler. [Gateway kurulumu](../DEPLOY.md)

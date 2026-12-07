@@ -10,6 +10,8 @@ BlockPost verbindet vertrauenswürdige Systeme über verschlüsselte Tunnel. Blo
 
 **BlockPost Gateway** enthält systemd-Vorlagen für Linux und benötigt ASP.NET Core Runtime 10 sowie SQLite ab 3.37 mit Mutex-Unterstützung. [Gateway-Versionen und SHA‑256 herunterladen](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
 
+**3.4.0 Unified** verwendet dasselbe Postquanten-Tunnelprofil wie Gateway 1.4.0 und ergänzt die automatische Rotation der Gateway-Schlüssel. Beide verwalteten DLLs in den Paketen sind obfuskiert. Für jede der sieben Plattformen gibt es ein eigenes Archiv. [3.4.0 Unified herunterladen](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/tag/v3.4.0-unified)
+
 Das native Hilfsprogramm übernimmt alle drei Transporte und den inneren Kanal unter Windows x64 und ARM64, Linux x64 und ARM64 sowie FreeBSD i386, x64 und ARM64. [Gateway-Installation](../DEPLOY.md)
 
 Synchronisieren Sie die Uhren auf beiden Systemen per NTP, damit der Gateway die Gültigkeitsdauer der Zertifikate prüfen kann.

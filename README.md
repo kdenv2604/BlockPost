@@ -27,7 +27,9 @@ docker compose exec -T gateway-a /demo/check.sh
 
 ## Скачать
 
-Для запуска Gateway нужны ASP.NET Core Runtime 10 и SQLite 3.37 или новее с поддержкой мьютексов. В выпуск входят общий архив `.tar.gz` для Linux x64 и FreeBSD i386, отдельные `.tar.gz` для Linux x64, Linux ARM64, FreeBSD x64 и FreeBSD ARM64 и отдельные ZIP для Windows x64 и ARM64. У каждого архива есть файл `.sha256`. [Выпуски Gateway и SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
+Для запуска Gateway нужны ASP.NET Core Runtime 10 и SQLite 3.37 или новее с поддержкой мьютексов. В выпуск 1.4.0 входят общий архив `.tar.gz` для Linux x64 и FreeBSD i386, отдельные `.tar.gz` для Linux x64, Linux ARM64, FreeBSD x64 и FreeBSD ARM64 и отдельные ZIP для Windows x64 и ARM64. У каждого архива есть файл `.sha256`. [Выпуски Gateway и SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
+
+**3.4.0 Unified** использует тот же постквантовый профиль туннеля, что и Gateway 1.4.0, и добавляет автоматическую ротацию ключей шлюза. Обе управляемые DLL в дистрибутивах обфусцированы. Для каждой из семи платформ есть свой архив. [Скачать 3.4.0 Unified](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/tag/v3.4.0-unified)
 
 Настройки Gateway, локального CONNECT, прямых входов и независимого управления направлениями описаны в руководстве по развёртыванию. Для установки опубликованного выпуска используйте документацию его тега. [Развёртывание Gateway](docs/DEPLOY.md)
 
