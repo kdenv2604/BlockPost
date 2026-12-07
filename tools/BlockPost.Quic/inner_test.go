@@ -99,6 +99,13 @@ func TestInnerClientCertificate(t *testing.T) {
 	if err := validateInnerCertificates(chain, hostname, now, roots); err != nil {
 		t.Fatalf("доверенная цепочка ECDSA отклонена: %v", err)
 	}
+	rsaRoot := testInnerCertificate(t, rootTemplate, rootTemplate, rsaKey.Public(), rsaKey)
+	ecdsaLeafFromRSA := testInnerCertificate(t, leafTemplate, rsaRoot, leafKey.Public(), rsaKey)
+	rsaRoots := x509.NewCertPool()
+	rsaRoots.AddCert(rsaRoot)
+	if err := validateInnerCertificates([]*x509.Certificate{ecdsaLeafFromRSA, rsaRoot}, hostname, now, rsaRoots); !errors.Is(err, errInvalidInnerCertificate) {
+		t.Fatal("принята цепочка ECDSA-листа, подписанного RSA")
+	}
 }
 
 func testInnerCertificate(t *testing.T, template, issuer *x509.Certificate, publicKey crypto.PublicKey,

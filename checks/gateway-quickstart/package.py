@@ -31,7 +31,8 @@ ARCHIVES = {
     "-windows-x64.zip": ("windows-x64",),
     "-windows-arm64.zip": ("windows-arm64",),
 }
-DOCS = ("DEPLOY.md", "FREEBSD.md", "LINUX-ARM64.md", "WINDOWS.md", "protocol.md", "THIRD-PARTY.md")
+DOCS = ("DEPLOY.md", "FREEBSD.md", "LINUX-ARM64.md", "WINDOWS.md", "protocol.md", "THIRD-PARTY.md",
+        "SSH-CUTOVER.md", "SSH-CUTOVER.ru.md")
 LEGACY_API = (b"SealRequest", b"ImportRecipientKey", b"VaultExchangeKeyStore", b"ServerExchangeKeyStore",
               b"GatewayIntroductionClient", b"GatewayOutboundHandshake")
 
@@ -81,7 +82,7 @@ def application_files(directory):
 
 
 def common_files():
-    files = {path: (ROOT / path).read_bytes() for path in ("README.md", "LICENSE")}
+    files = {path: (ROOT / path).read_bytes() for path in ("README.md", "LICENSE", "SECURITY.md")}
     paths = [ROOT / "docs" / name for name in DOCS]
     paths.extend((ROOT / "docs/readme").glob("README.*.md"))
     paths.extend((ROOT / "licenses").rglob("*"))
@@ -105,7 +106,7 @@ def write(path, files):
                 for name, body in sorted(files.items()):
                     entry = tarfile.TarInfo(name)
                     entry.size = len(body)
-                    entry.mode = 0o755 if name.endswith("/BlockPost.Quic") else 0o644
+                    entry.mode = 0o755 if name.endswith(("/BlockPost.Quic", "/blockpost-ssh-cutover")) else 0o644
                     archive.addfile(entry, io.BytesIO(body))
         with tarfile.open(path) as archive:
             archive_members = archive.getmembers()

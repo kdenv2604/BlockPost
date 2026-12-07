@@ -50,6 +50,8 @@ jobs:
           exit $LASTEXITCODE
       - name: Verify discovery, mutual authentication, and all three transports
         shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
         run: |
           $env:Path = "$env:ProgramFiles\Git\usr\bin;$env:Path"
           $app = "$env:RUNNER_TEMP\gateway\BlockPost.Gateway.dll"
