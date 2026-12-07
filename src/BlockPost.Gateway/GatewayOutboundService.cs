@@ -118,7 +118,7 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                 peers.Remember("outgoing", binding, route.Route, secure.PeerIdentity);
                 await ConfirmAsync(handshake.Token);
                 handshake.CancelAfter(Timeout.InfiniteTimeSpan);
-                await GatewaySecureTunnel.RelayAsync(secure, local, lifetime);
+                await GatewaySecureTunnel.RelayAsync(secure, local, timeout, lifetime);
             }
             catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error))
             {

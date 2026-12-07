@@ -13,15 +13,17 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime;
     private readonly NetworkStream _bridge;
     private readonly Task _tunnel;
+    private readonly Task _ciphertextToCarrier;
     private readonly string _socketPath;
 
     private GatewayHybridChannel(HelperStream helper, CancellationTokenSource lifetime,
-        NetworkStream bridge, Task tunnel, string socketPath, byte[] identity)
+        NetworkStream bridge, Task tunnel, Task ciphertextToCarrier, string socketPath, byte[] identity)
     {
         _helper = helper;
         _lifetime = lifetime;
         _bridge = bridge;
         _tunnel = tunnel;
+        _ciphertextToCarrier = ciphertextToCarrier;
         _socketPath = socketPath;
         PeerIdentity = Convert.ToBase64String(identity);
     }
@@ -30,6 +32,16 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
     public string PeerIdentity { get; }
     public ValueTask ShutdownWriteAsync() => _helper.CloseWriteAsync();
     public void Abort() => _helper.Dispose();
+
+    public async Task CompleteAsync(TimeSpan timeout, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(timeout);
+        // Закрытие stdin только ставит EOF в очередь помощника. Ждём, пока он запишет
+        // последний TLS-блок и close_notify, а мост передаст их во внешний транспорт.
+        await Task.WhenAll(_ciphertextToCarrier, _helper.WaitForSuccessfulExitAsync(deadline.Token))
+            .WaitAsync(deadline.Token);
+    }
 
     public static string DefaultHelper()
     {
@@ -77,12 +89,13 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
             }
 
             var cipher = new GatewayWebSocketStream(carrier);
-            transport = RelayCiphertextAsync(cipher, bridge, lifetime);
+            Task ciphertextToCarrier = bridge.CopyToAsync(cipher, lifetime.Token);
+            transport = RelayCiphertextAsync(cipher, bridge, ciphertextToCarrier, lifetime);
             byte[] peer = await ReadPeerIdentityAsync(process, token);
             if (expectedIdentity is not null &&
                 !string.Equals(expectedIdentity, Convert.ToBase64String(peer), StringComparison.Ordinal))
                 throw new AuthenticationException("Пара ключей шлюза не совпала с закреплённой.");
-            return new GatewayHybridChannel(process, lifetime, bridge, transport, path, peer);
+            return new GatewayHybridChannel(process, lifetime, bridge, transport, ciphertextToCarrier, path, peer);
         }
         catch
         {
@@ -109,10 +122,10 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
             requireCloseNotify: arguments[0] == "auth-inner");
     }
 
-    private static async Task RelayCiphertextAsync(Stream carrier, NetworkStream bridge, CancellationTokenSource lifetime)
+    private static async Task RelayCiphertextAsync(Stream carrier, NetworkStream bridge,
+        Task toCarrier, CancellationTokenSource lifetime)
     {
         Task toHelper = carrier.CopyToAsync(bridge, lifetime.Token);
-        Task toCarrier = bridge.CopyToAsync(carrier, lifetime.Token);
         try { await await Task.WhenAny(toHelper, toCarrier); }
         catch
         {

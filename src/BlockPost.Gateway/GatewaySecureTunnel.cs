@@ -56,7 +56,8 @@ internal static class GatewaySecureTunnel
             throw new FormatException("Требуется непустой идентификатор маршрута без пробельных и управляющих символов.");
     }
 
-    internal static async Task RelayAsync(GatewayHybridChannel channel, TcpClient socket, CancellationToken token)
+    internal static async Task RelayAsync(GatewayHybridChannel channel, TcpClient socket, TimeSpan timeout,
+        CancellationToken token)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         Stream local = socket.GetStream();
@@ -67,6 +68,7 @@ internal static class GatewaySecureTunnel
         {
             await (await Task.WhenAny(toPeer, fromPeer).WaitAsync(lifetime.Token));
             await Task.WhenAll(toPeer, fromPeer).WaitAsync(lifetime.Token);
+            await channel.CompleteAsync(timeout, lifetime.Token);
         }
         catch
         {
@@ -221,7 +223,7 @@ internal sealed class GatewaySecureInbound(
             allowed = true;
             await GatewaySecureTunnel.ConfirmRouteAsync(secure.Stream, deadline.Token);
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
-            await GatewaySecureTunnel.RelayAsync(secure, backend, stopping);
+            await GatewaySecureTunnel.RelayAsync(secure, backend, timeout, stopping);
         }
         catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error))
         {

@@ -5,6 +5,11 @@
 !licenses/**
 !src/
 !src/**
+!tools/
+!tools/BlockPost.Quic/
+!tools/BlockPost.Quic/*.go
+!tools/BlockPost.Quic/go.mod
+!tools/BlockPost.Quic/go.sum
 !demo/
 !demo/Dockerfile
 !demo/entrypoint.py

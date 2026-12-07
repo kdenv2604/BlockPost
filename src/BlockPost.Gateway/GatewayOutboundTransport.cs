@@ -239,6 +239,13 @@ internal static class GatewayOutboundTransport
 
         public ValueTask CloseWriteAsync() => _input.DisposeAsync();
 
+        public async Task WaitForSuccessfulExitAsync(CancellationToken token)
+        {
+            await _process.WaitForExitAsync(token);
+            if (_process.ExitCode != 0)
+                throw new IOException("Помощник Gateway завершил TLS-поток с ошибкой.");
+        }
+
         public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
         public override int Read(Span<byte> buffer)
         {
