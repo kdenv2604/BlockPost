@@ -20,7 +20,8 @@ internal sealed record GatewayExchangeSettings(
     int MaximumConcurrentTunnels,
     int MaximumTunnelHandshakeBytes,
     GatewayPullSettings? Pull = null,
-    GatewayWanSettings? Wan = null)
+    GatewayWanSettings? Wan = null,
+    int? TunnelHttpPort = null)
 {
     public static GatewayExchangeSettings Load(string path)
     {
@@ -35,13 +36,15 @@ internal sealed record GatewayExchangeSettings(
         if (length is 0 or > 8192)
             throw new InvalidDataException("Недопустимый размер файла настроек обмена.");
         var settings = CompactJose.Deserialize<GatewayExchangeSettings>(content[..length]);
-        bool unixSocket = settings.SocketPath is { } socket && Path.IsPathFullyQualified(socket) &&
+        bool unixSocket = settings.TunnelHttpPort is null && settings.SocketPath is { } socket && Path.IsPathFullyQualified(socket) &&
             settings.TestHttpPort is null && settings.AllowedPeerIp is null;
-        bool testHttp = settings.SocketPath is null && settings.TestHttpPort is >= 1024 and <= 65535 &&
+        bool testHttp = settings.TunnelHttpPort is null && settings.SocketPath is null && settings.TestHttpPort is >= 1024 and <= 65535 &&
             IPAddress.TryParse(settings.AllowedPeerIp, out var peer) && peer.AddressFamily == AddressFamily.InterNetwork;
-        bool wanOnly = settings.Wan is not null && settings.SocketPath is null && settings.TestHttpPort is null &&
+        bool wanOnly = settings.TunnelHttpPort is null && settings.Wan is not null && settings.SocketPath is null && settings.TestHttpPort is null &&
             settings.AllowedPeerIp is null;
-        if ((!unixSocket && !testHttp && !wanOnly) || !Path.IsPathFullyQualified(settings.DatabaseFile) ||
+        bool tunnelHttp = settings is { TunnelHttpPort: >= 1 and <= 65535, SocketPath: null,
+            TestHttpPort: null, AllowedPeerIp: null, Wan: null };
+        if ((!unixSocket && !testHttp && !wanOnly && !tunnelHttp) || !Path.IsPathFullyQualified(settings.DatabaseFile) ||
             !Path.IsPathFullyQualified(settings.SqliteLibrary) || !Path.IsPathFullyQualified(settings.TrustFile) ||
             settings.MaximumEnvelopeBytes is < 2048 or > 64 * 1024 * 1024 ||
             settings.MaximumBodyBytes < 1 || settings.MaximumBodyBytes > settings.MaximumEnvelopeBytes ||

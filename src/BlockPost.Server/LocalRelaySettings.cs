@@ -65,6 +65,6 @@ internal sealed record LocalRelaySettings(string SocketPath, string[] AllowedSou
 }
 
 internal sealed record LocalRelayPeer(string Name, string Endpoint, string SigningSpki, string EncryptionSpki,
-    bool AllowHttp = false, bool Ipv4Only = false);
+    bool AllowHttp = false, bool Ipv4Only = false, int? GatewayConnectPort = null);
 internal sealed record LocalRelayRoute(string Peer, string Origin);
 internal sealed record LocalRelaySelfRoute(string Endpoint, string Origin);

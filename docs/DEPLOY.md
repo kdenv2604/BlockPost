@@ -127,6 +127,39 @@ gateway() {
 
 Подключение пробует настроенные транспорты в порядке **QUIC → WSS → TLS/TCP**. Следующий транспорт используется при недоступности предыдущего. Ошибка проверки TLS, подписи либо допуска останавливает попытку. Приложение получает успешный ответ CONNECT после подтверждения маршрута внутри канала.
 
+<a id="gateway-exchange-pull"></a>
+
+### 6.1. HTTP Exchange и Pull через Gateway
+
+Для межсерверного обмена назначьте отдельный TCP-маршрут. Gateway защищает внешний участок тем же TLS 1.3 с ML‑KEM‑1024 и ML‑DSA‑87, что и остальные туннели. Exchange и Pull сохраняют свои ключи, подписи и формат данных.
+
+1. На принимающем узле задайте `"tunnelHttpPort": 18449` в конфигурации `BlockPost.Server`, указанной в `BLOCKPOST_EXCHANGE_CONFIG`. Это отдельный вход `127.0.0.1:18449` для `POST /blockpost/v1/exchange`. В этой конфигурации опустите поля `socketPath`, `testHttpPort`, `allowedPeerIp` и `wan`. Административный сокет задаётся отдельно. Сохраните действующие HTTP-маршруты, допуски и лимиты Exchange и Pull.
+2. В `tcpRoutes` принимающего Gateway добавьте `{ "name": "http-exchange", "upstreamHost": "127.0.0.1", "upstreamPort": 18449 }`. В его файле `trust.json` закрепите проверенную `peerIdentity` отправляющего шлюза с ролью `gateway` и допуском к `http-exchange`. Закройте окно обучения на обоих шлюзах.
+3. В `outbound.json` отправляющего Gateway добавьте маршрут ниже. Замените значение `peerIdentity` проверенной публичной идентификацией принимающего шлюза в формате BPI3. Порт `listenPort` для примера — `18448`.
+
+```json
+{
+  "authority": "exchange-b.example.test:18449",
+  "route": "http-exchange",
+  "quic": "quic://gateway-b.example.net:443",
+  "wss": "wss://gateway-b.example.net:443/blockpost/v1/tunnel",
+  "tcp": "tls://gateway-b.example.net:8444",
+  "peerIdentity": "REPLACE_WITH_RECEIVER_BPI3_IDENTITY"
+}
+```
+
+4. В записи соседа в `peers` конфигурации `BLOCKPOST_LOCAL_RELAY_CONFIG` задайте `"endpoint": "http://exchange-b.example.test:18449/blockpost/v1/exchange"` и `"gatewayConnectPort": 18448`. Сохраните имеющиеся поля `name`, `signingSpki`, `encryptionSpki` и соответствующий маршрут. Имя и порт в `endpoint` должны совпадать с `authority`. Это имя маршрута для CONNECT, поэтому отдельная запись DNS для `exchange-b.example.test` не требуется. Публичный адрес принимающего Gateway задаётся в `quic`, `wss` и `tcp`.
+
+В этом примере HTTP идёт внутри аутентифицированного туннеля. Параметр `gatewayConnectPort` направляет соединение только на локальный CONNECT отправляющего Gateway. При его недоступности или отказе Exchange и Pull получают ошибку. Прямые подключения и отдельный UDP-канал Pull в этом режиме выключены. QUIC остаётся доступным транспортом Gateway.
+
+Обычный HTTP-сервис тоже можно назначить принимающей стороной TCP-маршрута. Для зарегистрированного `authority` HTTP-клиент должен сначала открыть CONNECT. Например, для маршрута `status.example.test:8080`:
+
+```sh
+curl --noproxy '' --proxy http://127.0.0.1:18448 --proxytunnel http://status.example.test:8080/
+```
+
+Проверьте обычный запрос Exchange и передачу Pull. Затем временно остановите локальный CONNECT на стенде и повторите оба запроса. Ожидается отказ без соединения с внешним адресом. Убедитесь с другого узла, что порт `18449` не принимает внешние подключения.
+
 <a id="gateway-listeners"></a>
 
 ## 7. Прямые входы QUIC, WSS и TLS/TCP

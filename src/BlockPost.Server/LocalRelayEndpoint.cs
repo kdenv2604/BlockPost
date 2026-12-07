@@ -57,7 +57,7 @@ internal sealed class LocalRelayEndpoint : IDisposable
                     exchange.MaximumEnvelopeBytes, TimeSpan.FromSeconds(exchange.MaximumLifetimeSeconds),
                     upstreamTimeout, peer.AllowHttp || settings.AllowHttpOnTestStand,
                     static (host, port, transferId, secret) => new PullUdpClient(host, port, transferId, secret),
-                    peer.Ipv4Only);
+                    peer.Ipv4Only, peer.GatewayConnectPort);
                 peers.Add(peer.Name, new(transport, authority, CompactJose.GetKeyId(signingSpki),
                     endpoint.AbsolutePath == "/zvk"));
             }

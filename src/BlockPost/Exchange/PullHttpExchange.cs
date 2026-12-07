@@ -68,11 +68,19 @@ public sealed class PullHttpExchange : IDisposable
         string role, int maximumEnvelopeBytes, TimeSpan lifetime, TimeSpan timeout, bool allowHttp = false,
         Func<string, int, string, byte[], IPullDatagramExchange>? openDatagram = null,
         bool ipv4Only = false)
+        : this(endpoint, signingSpki, encryptionSpki, role, maximumEnvelopeBytes, lifetime, timeout, allowHttp,
+            openDatagram, ipv4Only, null)
+    {
+    }
+
+    public PullHttpExchange(Uri endpoint, ReadOnlySpan<byte> signingSpki, ReadOnlySpan<byte> encryptionSpki,
+        string role, int maximumEnvelopeBytes, TimeSpan lifetime, TimeSpan timeout, bool allowHttp,
+        Func<string, int, string, byte[], IPullDatagramExchange>? openDatagram, bool ipv4Only, int? gatewayConnectPort)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (!endpoint.IsAbsoluteUri || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
             endpoint.AbsolutePath is not ("/blockpost/v1/exchange" or "/zvk") ||
-            endpoint.Scheme != "https" && !(allowHttp && endpoint.Scheme == "http"))
+            endpoint.Scheme != "https" && !((allowHttp || gatewayConnectPort.HasValue) && endpoint.Scheme == "http"))
             throw new ArgumentException("Требуется адрес защищённого обмена BlockPost.", nameof(endpoint));
         if (role is not (ExchangeProtocol.ClientRole or ExchangeProtocol.GatewayRole) ||
             maximumEnvelopeBytes < PullExchangeProtocol.RequiredEnvelopeBytes || lifetime.TotalSeconds is < 1 or > 3600 ||
@@ -88,7 +96,8 @@ public sealed class PullHttpExchange : IDisposable
         this.maximumEnvelopeBytes = maximumEnvelopeBytes;
         lifetimeSeconds = (long)lifetime.TotalSeconds;
         this.timeout = timeout;
-        this.openDatagram = role == ExchangeProtocol.GatewayRole ? openDatagram : null;
+        // QUIC несёт TCP-поток шлюза. Прикладной UDP Pull открыл бы отдельное соединение мимо него.
+        this.openDatagram = role == ExchangeProtocol.GatewayRole && !gatewayConnectPort.HasValue ? openDatagram : null;
         control = PullExchangeProtocol.CreateControlProtocol(maximumEnvelopeBytes);
         var handler = new SocketsHttpHandler
         {
@@ -97,7 +106,7 @@ public sealed class PullHttpExchange : IDisposable
             ActivityHeadersPropagator = null,
             ConnectCallback = ipv4Only && !ExchangeHttpTransport.UsesGoTls(endpoint) ? ConnectIpv4Async : null
         };
-        http = ExchangeHttpTransport.Create(endpoint, handler, ipv4Only);
+        http = ExchangeHttpTransport.Create(endpoint, handler, ipv4Only, gatewayConnectPort);
     }
 
     private static async ValueTask<Stream> ConnectIpv4Async(SocketsHttpConnectionContext context,

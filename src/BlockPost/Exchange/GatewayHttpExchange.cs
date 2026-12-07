@@ -31,10 +31,18 @@ public sealed class GatewayHttpExchange : IDisposable
     /// <param name="role">Разрешённая вызывающей стороной роль отправителя, client или gateway.</param>
     public GatewayHttpExchange(Uri endpoint, ReadOnlySpan<byte> signingSpki, ReadOnlySpan<byte> encryptionSpki,
         string role, int maxEnvelopeBytes, int maxBodyBytes, TimeSpan lifetime, TimeSpan timeout, bool allowHttp = false)
+        : this(endpoint, signingSpki, encryptionSpki, role, maxEnvelopeBytes, maxBodyBytes, lifetime, timeout, allowHttp, null)
+    {
+    }
+
+    public GatewayHttpExchange(Uri endpoint, ReadOnlySpan<byte> signingSpki, ReadOnlySpan<byte> encryptionSpki,
+        string role, int maxEnvelopeBytes, int maxBodyBytes, TimeSpan lifetime, TimeSpan timeout, bool allowHttp,
+        int? gatewayConnectPort)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (!endpoint.IsAbsoluteUri ||
-            (endpoint.Scheme != Uri.UriSchemeHttps && !(allowHttp && endpoint.Scheme == Uri.UriSchemeHttp)) ||
+            (endpoint.Scheme != Uri.UriSchemeHttps &&
+                !((allowHttp || gatewayConnectPort.HasValue) && endpoint.Scheme == Uri.UriSchemeHttp)) ||
             endpoint.Host.Length == 0 || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 ||
             endpoint.Fragment.Length != 0)
             throw new ArgumentException("Требуется адрес входа BlockPost без учётных данных, query и фрагмента. " +
@@ -70,7 +78,7 @@ public sealed class GatewayHttpExchange : IDisposable
             PooledConnectionLifetime = TimeSpan.Zero,
             MaxResponseDrainSize = 0,
             ActivityHeadersPropagator = null
-        });
+        }, gatewayConnectPort: gatewayConnectPort);
     }
 
     /// <summary>Возвращает проверенный ответ или локальную ошибку. Переданным ключом владеет вызывающая сторона.</summary>

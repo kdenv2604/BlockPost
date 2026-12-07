@@ -92,8 +92,8 @@ try
     var relayConfig = relayConfigPath is null ? null : LocalRelaySettings.Load(relayConfigPath);
     if (relayConfig is not null)
     {
-        if (exchangeConfig?.SocketPath is null && exchangeConfig?.Wan is null)
-            throw new InvalidOperationException("Для локального входа настройте защищённый обмен на Unix-сокете.");
+        if (exchangeConfig?.SocketPath is null && exchangeConfig?.Wan is null && exchangeConfig?.TunnelHttpPort is null)
+            throw new InvalidOperationException("Для локального входа настройте защищённый обмен.");
         relayConfig.RequireSeparateSocket(adminSocket, exchangeConfig?.SocketPath);
     }
     var builder = LocalAdministrationHost.CreateBuilder(adminSocket);
@@ -180,7 +180,11 @@ try
     // Внешний вход, локальный обмен, админка и /relay обслуживаются отдельными сокетами.
     await using var exchange = exchangeConfig.SocketPath is { } socket
         ? LocalAdministrationHost.CreateBuilder(socket).Build()
-        : exchangeConfig.TestHttpPort is int testPort ? CreateTestExchangeBuilder(testPort).Build() : null;
+        : exchangeConfig.TunnelHttpPort is int tunnelPort
+            ? CreateTcpExchangeBuilder(IPAddress.Loopback, tunnelPort).Build()
+            : exchangeConfig.TestHttpPort is int testPort
+                ? CreateTcpExchangeBuilder(IPAddress.Any, testPort).Build()
+                : null;
     if (exchange is not null && exchangeConfig.AllowedPeerIp is { } peerAddress)
     {
         var allowedPeer = IPAddress.Parse(peerAddress);
@@ -227,24 +231,27 @@ try
     await using var wan = wanConfig is null ? null : LocalAdministrationHost.CreateBuilder(wanConfig.SocketPath).Build();
     if (wan is not null && wanKeyIds is not null)
         MapEncryptedIngress(wan, wanKeyIds);
-    exchange?.MapPost(PeerIntroductionProtocol.Path, async (HttpContext context) =>
+    if (exchange is not null && exchangeConfig.TunnelHttpPort is null)
+    {
+        exchange.MapPost(PeerIntroductionProtocol.Path, async (HttpContext context) =>
         {
             if (TryGetEndpoints() is not { } ready)
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             return await ready.Introduction.IntroduceAsync(context);
         });
-    if (exchange is not null && exchangeConfig.TcpRoutes.Length != 0)
-    {
-        exchange.UseWebSockets();
-        exchange.MapGet("/blockpost/v1/tunnel", async (HttpContext context) =>
+        if (exchangeConfig.TcpRoutes.Length != 0)
         {
-            if (TryGetEndpoints() is not { } ready)
+            exchange.UseWebSockets();
+            exchange.MapGet("/blockpost/v1/tunnel", async (HttpContext context) =>
             {
-                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                return;
-            }
-            await ready.Tcp.RunAsync(context);
-        });
+                if (TryGetEndpoints() is not { } ready)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    return;
+                }
+                await ready.Tcp.RunAsync(context);
+            });
+        }
     }
     using var relayEndpoint = relayConfig is null ? null : new LocalRelayEndpoint(relayConfig, exchangeConfig, OpenPullSpool);
     await using var relay = relayConfig is null ? null : CreateLocalRelayBuilder(relayConfig.SocketPath).Build();
@@ -340,7 +347,7 @@ static void ValidateExchangeConfiguration(GatewayExchangeSettings config)
     _ = new GatewayTrustRegistry(config.TrustFile, httpRoutes, tcpRoutes);
 }
 
-static WebApplicationBuilder CreateTestExchangeBuilder(int port)
+static WebApplicationBuilder CreateTcpExchangeBuilder(IPAddress address, int port)
 {
     var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
     builder.WebHost.PreferHostingUrls(false);
@@ -348,7 +355,7 @@ static WebApplicationBuilder CreateTestExchangeBuilder(int port)
     {
         options.Configure(new ConfigurationBuilder().Build(), reloadOnChange: false);
         options.AddServerHeader = false;
-        options.Listen(IPAddress.Any, port, listener => listener.Protocols = HttpProtocols.Http1);
+        options.Listen(address, port, listener => listener.Protocols = HttpProtocols.Http1);
     });
     return builder;
 }

@@ -47,6 +47,19 @@ jobs:
           python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic"
           python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --wss
           python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --quic
+      - name: Check HTTP Exchange and Pull through Gateway
+        run: |
+          umask 077
+          sqlite=$(ldconfig -p | awk '$1 == "libsqlite3.so.0" { path = $NF } END { print path }')
+          test -n "$sqlite"
+          sqlite=$(realpath -e -- "$sqlite")
+          dotnet build checks/pq-exchange-check -c Release --artifacts-path "$RUNNER_TEMP/exchange-check"
+          app="$RUNNER_TEMP/gateway-app/BlockPost.Gateway.dll"
+          fixture="$RUNNER_TEMP/exchange-check/bin/PqExchange.Check/release/PqExchange.Check.dll"
+          helper="$RUNNER_TEMP/BlockPost.Quic"
+          python3 -B checks/gateway-quickstart/run-exchange.py "$app" "$sqlite" --helper "$helper" --fixture "$fixture"
+          python3 -B checks/gateway-quickstart/run-exchange.py "$app" "$sqlite" --helper "$helper" --fixture "$fixture" --wss
+          python3 -B checks/gateway-quickstart/run-exchange.py "$app" "$sqlite" --helper "$helper" --fixture "$fixture" --quic
       - name: Test standalone Server Windows TLS helper
         working-directory: tools/RuSar.GoTls
         run: go test main.go main_test.go
