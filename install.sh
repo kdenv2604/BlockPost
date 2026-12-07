@@ -9,12 +9,12 @@ fail() {
 
 if [ "${1:-}" = --help ]; then
     printf '%s\n' 'Usage: sudo sh install.sh [version]' \
-        'Prepare a fresh BlockPost Gateway installation on Linux with systemd. The default is 1.2.5.'
+        'Prepare a fresh BlockPost Gateway installation on Linux with systemd. The default is 1.3.0.'
     exit 0
 fi
 [ "$#" -le 1 ] || fail 'expected at most one release version'
-version=${1:-1.2.5}
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'use a release version such as 1.2.5'
+version=${1:-1.3.0}
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'use a release version such as 1.3.0'
 [ "$(uname -s)" = Linux ] || fail 'this installer targets Linux'
 case $(uname -m) in
     x86_64) arch=x64 ;;

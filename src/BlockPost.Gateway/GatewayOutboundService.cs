@@ -3,22 +3,19 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using BlockPost;
 using BlockPost.Exchange;
-using BlockPost.Security;
 
 internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, string stateDirectory,
-    IExchangeKeyStore keys, LearningStore learning, TunnelProtocol protocol, long maximumLifetimeSeconds,
-    int maxHandshakeBytes, int maximumConcurrentTunnels, TimeSpan timeout, string? quicHelper,
-    Func<GatewayOutboundRoute, GatewayIntroductionClient.PeerKeys, CancellationToken,
-        Task<GatewayIntroductionClient.PeerKeys>>? verifyPeerKeys = null,
+    Func<X509Certificate2> localCertificate, LearningStore learning, GatewayPeerStore peers,
+    BlacklistStore blacklist, int maximumConcurrentTunnels, TimeSpan timeout, string? quicHelper,
     Func<CancellationToken, CancellationTokenSource?>? enterOutgoing = null)
 {
     private const int MaximumLearnedPeerBytes = 32768;
     private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-    private const UnixFileMode PrivateDirectory = PrivateFile | UnixFileMode.UserExecute;
     private const UnixFileMode NonOwnerAccess = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
@@ -31,11 +28,11 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
     private sealed record PeerBinding(string Authority, string Route, string? Quic, string? Wss, string? Tcp,
         string IntroductionFile);
 
-    private sealed record LearnedPeer(PeerBinding Binding, GatewayIntroductionClient.PeerKeys Keys);
+    private sealed record LegacyPeerKeys(string SigningSpki, string EncryptionSpki);
+    private sealed record LearnedPeer(PeerBinding Binding, LegacyPeerKeys Keys);
 
     public async Task RunAsync(CancellationToken stopping)
     {
-        using var learningGate = new SemaphoreSlim(1, 1);
         using var sessions = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         using var listener = new TcpListener(IPAddress.Loopback, settings.ListenPort);
         var owned = new HashSet<Task>();
@@ -54,7 +51,7 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                     }
                     if (owned.Count < maximumConcurrentTunnels)
                     {
-                        owned.Add(HandleAsync(local, learningGate, sessions.Token));
+                        owned.Add(HandleAsync(local, sessions.Token));
                         local = null;
                     }
                 }
@@ -70,7 +67,7 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
         }
     }
 
-    private async Task HandleAsync(TcpClient local, SemaphoreSlim learningGate, CancellationToken stopping)
+    private async Task HandleAsync(TcpClient local, CancellationToken stopping)
     {
         using (local)
         {
@@ -106,24 +103,36 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                     return;
                 }
                 var lifetime = admission?.Token ?? stopping;
-                GatewayIntroductionClient.PeerKeys peer;
-                using (var keyDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime))
-                {
-                    keyDeadline.CancelAfter(timeout);
-                    peer = await ResolvePeerKeysAsync(route, learningGate, keyDeadline.Token);
-                    if (verifyPeerKeys is not null)
-                        peer = await verifyPeerKeys(route, peer, keyDeadline.Token);
-                }
-                var (signing, encryption) = GatewayOutboundSettings.DecodePeerKeys(peer);
+                string binding = string.Join('|', route.Authority, route.Quic?.AbsoluteUri, route.Wss?.AbsoluteUri,
+                    route.Tcp?.AbsoluteUri);
+                string? pinned = peers.Find("outgoing", binding, route.Route);
+                string? configured = route.SigningSpki ?? ReadPreviousSigningKey(route);
+                if (configured is not null && pinned is not null && configured != pinned)
+                    throw new AuthenticationException("Закреплённый ключ не совпадает с текущей настройкой маршрута.");
+                string? expected = configured ?? pinned;
+                LearningStatus? window = expected is null ? learning.ReadStatus() : null;
+                if (window is { IsActive: false })
+                    throw new AuthenticationException("Ключ партнёра неизвестен. Откройте окно самообучения.");
+                if (expected is not null && IsBlocked(expected))
+                    throw new AuthenticationException("Ключ партнёра отозван.");
+
                 using WebSocket wire = await GatewayOutboundTransport.ConnectAsync(route.Quic, route.Wss, route.Tcp,
                     quicHelper, timeout, lifetime);
-                using var handshake = new CancellationTokenSource(timeout);
-                await GatewayOutboundHandshake.RunAsync(wire, local, protocol, keys, signing, encryption, route.Route,
-                    maximumLifetimeSeconds, maxHandshakeBytes, ConfirmAsync, handshake.Token, lifetime);
+                using var certificate = localCertificate();
+                using var handshake = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+                handshake.CancelAfter(timeout);
+                await using var secure = await GatewayTlsChannel.ConnectAsync(wire, certificate, expected, handshake.Token);
+                if (IsBlocked(secure.PeerSigningSpki))
+                    throw new AuthenticationException("Ключ партнёра отозван.");
+                await GatewaySecureTunnel.RequestRouteAsync(secure.Stream, route.Route, handshake.Token);
+                if (window is not null && learning.ReadStatus() != window)
+                    throw new AuthenticationException("Окно самообучения изменилось во время знакомства.");
+                peers.Remember("outgoing", binding, route.Route, secure.PeerSigningSpki);
+                await ConfirmAsync(handshake.Token);
+                handshake.CancelAfter(Timeout.InfiniteTimeSpan);
+                await GatewaySecureTunnel.RelayAsync(secure, local, lifetime);
             }
-            catch (Exception error) when (error is IOException or InvalidDataException or SocketException or HttpRequestException or WebSocketException or
-                AuthenticationException or CryptographicException or JsonException or UnauthorizedAccessException or
-                FormatException or OperationCanceledException or TimeoutException or InvalidOperationException or NotSupportedException)
+            catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error))
             {
                 if (!acknowledged)
                     await WriteErrorAsync(stream, BadGateway, stopping);
@@ -138,42 +147,22 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
         }
     }
 
-    private async Task<GatewayIntroductionClient.PeerKeys> ResolvePeerKeysAsync(GatewayOutboundRoute route,
-        SemaphoreSlim learningGate, CancellationToken token)
+    private bool IsBlocked(string signingSpki) => blacklist.Contains("SHA256:" +
+        Convert.ToHexString(SHA256.HashData(Convert.FromBase64String(signingSpki))));
+
+    private string? ReadPreviousSigningKey(GatewayOutboundRoute route)
     {
         if (route.IntroductionFile is not { } introductionFile)
-            return new GatewayIntroductionClient.PeerKeys(route.SigningSpki!, route.EncryptionSpki!);
-
+            return null;
         var binding = new PeerBinding(route.Authority, route.Route, route.Quic?.AbsoluteUri, route.Wss?.AbsoluteUri,
-            route.Tcp?.AbsoluteUri, introductionFile);
+            route.Tcp?.AbsoluteUri, Path.GetFullPath(introductionFile));
         string directory = Path.Combine(stateDirectory, "outbound");
-        string file = Path.Combine(directory, Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(route.Authority))) + ".json");
-        if (ReadLearnedPeer(directory, file, binding) is { } saved)
-            return saved;
-
-        await learningGate.WaitAsync(token);
-        try
-        {
-            if (ReadLearnedPeer(directory, file, binding) is { } existing)
-                return existing;
-            var window = learning.ReadStatus();
-            if (!window.IsActive)
-                throw new InvalidDataException("Партнёр ещё не известен, а окно обучения закрыто.");
-
-            var learned = await GatewayIntroductionClient.IntroduceAsync(introductionFile, keys,
-                maximumLifetimeSeconds, timeout, token);
-            token.ThrowIfCancellationRequested();
-            if (learning.ReadStatus() != window)
-                throw new InvalidDataException("Окно обучения изменилось во время знакомства.");
-
-            _ = GatewayOutboundSettings.DecodePeerKeys(learned);
-            CreatePrivateDirectory(directory);
-            return WriteLearnedPeer(directory, file, new LearnedPeer(binding, learned));
-        }
-        finally { learningGate.Release(); }
+        string path = Path.Combine(directory, Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(route.Authority))) + ".json");
+        // Переносим прежнюю ECDSA-идентичность по тому же маршруту. Ключ шифрования старого профиля не используется.
+        return ReadLearnedPeer(directory, path, binding)?.SigningSpki;
     }
 
-    private static GatewayIntroductionClient.PeerKeys? ReadLearnedPeer(string directory, string file, PeerBinding binding)
+    private static LegacyPeerKeys? ReadLearnedPeer(string directory, string file, PeerBinding binding)
     {
         if (!DirectoryExists(directory))
             return null;
@@ -192,45 +181,10 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
         if (length is 0 or > MaximumLearnedPeerBytes)
             throw new InvalidDataException("Недопустимый размер записи изученного партнёра.");
         var saved = CompactJose.Deserialize<LearnedPeer>(bytes.AsSpan(0, length));
-        if (saved.Binding != binding)
-            throw new InvalidDataException("Изученные ключи относятся к другой настройке маршрута.");
+        if (saved.Binding != binding || saved.Keys is null)
+            throw new InvalidDataException("Прежний ключ относится к другой настройке маршрута.");
+        GatewayOutboundSettings.ValidateSigningKey(saved.Keys.SigningSpki);
         return saved.Keys;
-    }
-
-    private static GatewayIntroductionClient.PeerKeys WriteLearnedPeer(string directory, string file, LearnedPeer peer)
-    {
-        byte[] bytes = CompactJose.Serialize(peer);
-        if (bytes.Length > MaximumLearnedPeerBytes)
-            throw new InvalidDataException("Недопустимый размер записи изученного партнёра.");
-        string temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-        if (!OperatingSystem.IsWindows())
-            options.UnixCreateMode = PrivateFile;
-
-        bool created = false;
-        try
-        {
-            using (var output = new FileStream(temporary, options))
-            {
-                created = true;
-                output.Write(bytes);
-                output.Flush(flushToDisk: true);
-            }
-            // Два процесса могут завершить знакомство одновременно. Закрепляет ключи
-            // только первый; второй читает уже опубликованный набор.
-            try { File.Move(temporary, file, overwrite: false); }
-            catch (IOException) when (File.Exists(file))
-            {
-                return ReadLearnedPeer(directory, file, peer.Binding) ?? throw new InvalidDataException("Пропала запись партнёра.");
-            }
-            created = false;
-            return peer.Keys;
-        }
-        finally
-        {
-            if (created)
-                File.Delete(temporary);
-        }
     }
 
     private static bool DirectoryExists(string path)
@@ -244,17 +198,6 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
             return true;
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
-    }
-
-    private static void CreatePrivateDirectory(string path)
-    {
-        if (DirectoryExists(path))
-            return;
-        if (OperatingSystem.IsWindows())
-            Directory.CreateDirectory(path);
-        else
-            Directory.CreateDirectory(path, PrivateDirectory);
-        _ = DirectoryExists(path);
     }
 
     private static async Task WriteErrorAsync(NetworkStream stream, byte[] response, CancellationToken stopping)

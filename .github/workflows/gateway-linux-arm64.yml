@@ -6,6 +6,9 @@ on:
     paths:
       - .github/workflows/gateway-linux-arm64.yml
       - checks/gateway-linux-arm64/**
+      - checks/gateway-quickstart/**
+      - src/**
+      - tools/BlockPost.Quic/**
       - docs/LINUX-ARM64.md
 
 permissions:
@@ -32,19 +35,18 @@ jobs:
       - name: Install native test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsqlite3-0 openssl
+          sudo apt-get install -y --no-install-recommends libsqlite3-0 nginx openssl
 
-      - name: Build, package, and test the unpacked Gateway
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sh checks/gateway-linux-arm64/pack.sh "$RUNNER_TEMP/blockpost-linux-arm64"
-
-      - name: Upload the tested package and checksum
-        uses: actions/upload-artifact@v4
-        with:
-          name: blockpost-gateway-linux-arm64
-          path: |
-            ${{ runner.temp }}/blockpost-linux-arm64/*.tar.gz
-            ${{ runner.temp }}/blockpost-linux-arm64/*.tar.gz.sha256
-          if-no-files-found: error
-          compression-level: 0
+      - name: Build and verify all three transports on native ARM64
+        run: |
+          test "$(uname -m)" = aarch64
+          test "$(go env GOARCH)" = arm64
+          dotnet --info
+          dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:UseAppHost=false --self-contained false -o "$RUNNER_TEMP/gateway"
+          (cd tools/BlockPost.Quic && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/BlockPost.Quic" .)
+          sqlite=$(ldconfig -p | awk '$1 == "libsqlite3.so.0" { path = $NF } END { print path }')
+          sqlite=$(realpath -e -- "$sqlite")
+          app="$RUNNER_TEMP/gateway/BlockPost.Gateway.dll"
+          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite"
+          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --wss --nginx "$(command -v nginx)"
+          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --quic-helper "$RUNNER_TEMP/BlockPost.Quic"

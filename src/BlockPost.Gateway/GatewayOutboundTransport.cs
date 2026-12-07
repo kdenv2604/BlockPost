@@ -7,7 +7,7 @@ using System.Security.Authentication;
 
 internal static class GatewayOutboundTransport
 {
-    private static readonly SslApplicationProtocol StreamProtocol = new("blockpost-stream/1");
+    private static readonly SslApplicationProtocol StreamProtocol = new("blockpost-inner-stream/1");
 
     public static async Task<WebSocket> ConnectAsync(Uri? quic, Uri? wss, Uri? tcp, string? quicHelper,
         TimeSpan perTransportTimeout, CancellationToken stopping)
@@ -76,7 +76,7 @@ internal static class GatewayOutboundTransport
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        start.ArgumentList.Add("dial");
+        start.ArgumentList.Add("dial-inner");
         start.ArgumentList.Add(Authority(endpoint));
         start.ArgumentList.Add(endpoint.IdnHost);
         Process process;
@@ -128,7 +128,15 @@ internal static class GatewayOutboundTransport
             AllowAutoRedirect = false,
             UseCookies = false,
             UseProxy = false,
-            SslOptions = new SslClientAuthenticationOptions { EnabledSslProtocols = SslProtocols.Tls13 }
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                EnabledSslProtocols = SslProtocols.Tls13,
+                // Schannel отклоняет запрет возобновления на клиенте до проверки сертификата.
+                // Новый внутренний TLS требуется при каждом открытии маршрута.
+                AllowTlsResume = OperatingSystem.IsWindows(),
+                RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
+                    GatewayTlsCertificate.AcceptCarrier(endpoint.IdnHost, certificate, chain, errors)
+            }
         });
         var connection = new ClientWebSocket();
         try
@@ -166,6 +174,9 @@ internal static class GatewayOutboundTransport
             {
                 TargetHost = endpoint.IdnHost,
                 EnabledSslProtocols = SslProtocols.Tls13,
+                AllowTlsResume = OperatingSystem.IsWindows(),
+                RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
+                    GatewayTlsCertificate.AcceptCarrier(endpoint.IdnHost, certificate, chain, errors),
                 ApplicationProtocols = [StreamProtocol]
             }, token);
             if (ssl.NegotiatedApplicationProtocol != StreamProtocol)

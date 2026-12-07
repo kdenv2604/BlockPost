@@ -19,8 +19,8 @@ public sealed record ReplyContent(int StatusCode, ExchangeHeader[] Headers, byte
 public sealed class ExchangeProtocol(CompactJose jose)
 {
     public const string Profile = "blockpost-v1";
-    public const string ClientRole = "client";
-    public const string GatewayRole = "gateway";
+    public const string ClientRole = PeerRoleNames.Client;
+    public const string GatewayRole = PeerRoleNames.Gateway;
 
     private const int RequestIdBytes = 16;
     private const int ReplyKeyBytes = 32;

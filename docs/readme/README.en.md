@@ -4,7 +4,7 @@
 
 [All languages](../../README.md)
 
-BlockPost links trusted peers over encrypted tunnels and grants access to specific routes. Gateway uses one signed TCP tunnel profile across QUIC, WSS and TLS/TCP. The optional local CONNECT proxy accepts only configured host and port pairs and tries enabled transports in the order **QUIC → WSS → TLS/TCP**. Each accepted tunnel reaches its authorized local TCP service. Regular browser requests see the **BlockPost · 403 Forbidden** page in the browser's preferred light or dark theme.
+BlockPost links trusted peers over encrypted tunnels and grants access to specific routes. Gateway uses one mutual TLS 1.3 TCP tunnel profile across QUIC, WSS and TLS/TCP. The optional local CONNECT proxy accepts only configured host and port pairs and tries enabled transports in the order **QUIC → WSS → TLS/TCP**. Each accepted tunnel reaches its authorized local TCP service. Regular browser requests see the **BlockPost · 403 Forbidden** page in the browser's preferred light or dark theme.
 
 ```text
 Application → local CONNECT → QUIC / WSS / TLS/TCP → remote Gateway → local TCP service
@@ -23,23 +23,21 @@ The expected response is `BlockPost demo OK`. The demo generates its own tempora
 
 ## Download and deploy
 
-Gateway includes nginx and systemd templates for Linux. It uses the host's ASP.NET Core Runtime 10 and SQLite 3.37 or newer with mutex support. [Gateway 1.2.5 download and SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.5)
+Gateway includes nginx and systemd templates for Linux. It uses the host's ASP.NET Core Runtime 10 and SQLite 3.37 or newer with mutex support. [Gateway 1.3.0 download and SHA‑256](https://github.com/kdenv2604/BlockPost/releases)
 
 For a fresh Linux x64 or ARM64 host with systemd, run `sudo sh install.sh` in the repository root. The installer checks the published archive digest and prepares the gateway files, service account, and base configuration. Configure the route, trust, and vault credential before starting the service. [Deployment guide](../DEPLOY.md)
 
-Synchronize both clocks with NTP. The recommended `allowedClockSkewSeconds` value is 60 seconds for a sender clock running ahead. The signed request expiry is enforced separately. Gateway stores private keys in SQLite records encrypted with AES‑256‑GCM and loads the unlock key from a separate system credential.
+Synchronize both clocks with NTP. Gateway stores private keys in SQLite records encrypted with AES‑256‑GCM and loads the unlock key from a separate system credential.
 
 Gateway passed end-to-end testing on Linux. The QUIC helper was cross-compiled for FreeBSD i386. The deployment guide covers CONNECT and direct transports. BlockPost Server provides local administration and additional exchange modes and has its own setup guide for source builds. [Gateway deployment](../DEPLOY.md) · [Server setup](../SERVER.md)
 
 ## Quickly add trusted servers
 
-Gateway can enroll new peers for a limited time. Enrollment is off by default. Configure a separate HTTPS endpoint that requires TLS client certificates from trusted partner gateways, then set `BLOCKPOST_LEARNING_SOCKET=/run/blockpost-gateway/learning.sock`. The regular WSS endpoint uses its own socket.
+Gateway 1.3.0 uses mutual TLS 1.3 on QUIC, WSS, and TLS/TCP. The ECDSA P-256 keys sign the handshake, while fresh ECDHE produces a secret for the traffic keys. The protected stream disables RSA, resumption, and 0-RTT.
 
-Define the `gateway` shell function from the [deployment guide](../DEPLOY.md#gateway-learning). It runs commands with the service's configuration and vault credential. The guide also includes the HTTPS setup and a `peer.json` example.
+Run `gateway learning enable 2m` on both gateways, then connect through an existing route. Close the window with `gateway learning disable`. Exchange `gateway learning fingerprints` reports through a trusted channel and compare them with `gateway learning compare peer.json`. Both ends must use the new protocol.
 
-1. Run `gateway learning enable 2h` on the receiving gateway to allow enrollment for two hours. Check the deadline with `gateway learning status`.
-2. Run `gateway learning introduce /etc/blockpost-gateway/peer.json` on the sending gateway. Repeat with the gateways reversed to grant access in both directions.
-3. Let the window expire or close it with `gateway learning disable`. Previously enrolled gateways keep access to the configured local TCP route.
+[Quick start](../DEPLOY.md#gateway-learning) · [Protocol](../protocol.md)
 
 [Move SSH behind BlockPost](../SSH-CUTOVER.md) with a timed firewall trial and automatic rollback.
 

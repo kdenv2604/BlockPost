@@ -6,7 +6,7 @@ BlockPost verbindet vertrauenswürdige Systeme über verschlüsselte Tunnel. Blo
 
 ## Installation
 
-**BlockPost Gateway** enthält nginx- und systemd-Vorlagen für Linux und benötigt ASP.NET Core Runtime 10 sowie SQLite ab 3.37 mit Mutex-Unterstützung. [Gateway 1.2.5 und SHA‑256 herunterladen](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.5)
+**BlockPost Gateway** enthält nginx- und systemd-Vorlagen für Linux und benötigt ASP.NET Core Runtime 10 sowie SQLite ab 3.37 mit Mutex-Unterstützung. [Gateway 1.3.0 und SHA‑256 herunterladen](https://github.com/kdenv2604/BlockPost/releases)
 
 Die Ende-zu-Ende-Tests für Gateway liefen unter Linux. Das QUIC-Hilfsprogramm wurde für FreeBSD i386 cross-kompiliert. Die Gateway-Anleitung beschreibt CONNECT und direkte Transporte. Für **BlockPost Server** mit lokaler Administration und weiteren Austauschverfahren steht eine eigene Einrichtungsanleitung für den Build aus dem Quellcode bereit. [Gateway-Installation](../DEPLOY.md) · [Server-Einrichtung](../SERVER.md)
 
@@ -16,13 +16,11 @@ Der Gateway verschlüsselt private Schlüssel mit AES-256-GCM, bevor er sie in S
 
 ## Lernmodus für Gateways
 
-Der Lernmodus ist standardmäßig deaktiviert. Richten Sie bei Bedarf den Unix-Socket `BLOCKPOST_LEARNING_SOCKET=/run/blockpost-gateway/learning.sock` für einen separaten HTTPS-Zugang ein. Dieser Zugang akzeptiert nur TLS-Clientzertifikate, die von der vertrauenswürdigen Zertifizierungsstelle der Partner-Gateways ausgestellt wurden. Der WSS-Zugang für reguläre Tunnel bleibt getrennt.
+Gateway 1.3.0 nutzt gegenseitiges TLS 1.3 über QUIC, WSS und TLS/TCP. ECDSA P-256 bestätigt die Identität beider Gateways. ECDHE liefert frische Verkehrsschlüssel. RSA, Wiederaufnahme und 0-RTT sind im geschützten Kanal deaktiviert.
 
-Definieren Sie zuerst die Shell-Funktion `gateway`. Sie führt die Befehle mit dem Dienstkonto, der Dienstkonfiguration und dem Schlüssel des Schlüsselspeichers aus. [Shell-Funktion und HTTPS-Zugang einrichten](../DEPLOY.md#gateway-learning)
+Öffnen Sie auf beiden Gateways mit `gateway learning enable 2m` das Lernfenster und verwenden Sie eine vorhandene Route. Schließen Sie das Fenster mit `gateway learning disable`. Tauschen Sie die Ausgabe von `gateway learning fingerprints` über einen vertrauenswürdigen Kanal aus und vergleichen Sie sie mit `gateway learning compare peer.json`. Beide Enden müssen das neue Protokoll verwenden.
 
-1. Öffnen Sie auf jedem empfangenden Gateway beispielsweise ein zweistündiges Fenster mit `gateway learning enable 2h`. Prüfen Sie den Ablaufzeitpunkt mit `gateway learning status`.
-2. Registrieren Sie das sendende Gateway mit `gateway learning introduce /etc/blockpost-gateway/peer.json`. Wiederholen Sie den Vorgang in Gegenrichtung, wenn beide Gateways Verbindungen annehmen sollen.
-3. Schließen Sie das Fenster bei Bedarf vorzeitig mit `gateway learning disable`. Bereits registrierte Gateways behalten den Zugriff auf die fest konfigurierte lokale TCP-Route.
+[Quick start](../DEPLOY.md#gateway-learning) · [Protocol](../protocol.md)
 
 ## Aus dem Quellcode bauen
 

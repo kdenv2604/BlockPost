@@ -36,7 +36,18 @@ jobs:
           dotnet run --project checks/tunnel-pump-check --configuration Release
       - name: Test QUIC helper
         working-directory: tools/BlockPost.Quic
-        run: go test -mod=readonly ./...
+        run: |
+          go test -mod=readonly ./...
+          go build -mod=readonly -trimpath -o "$RUNNER_TEMP/BlockPost.Quic" .
+      - name: Verify peer discovery and pinned TLS
+        run: |
+          sqlite=$(ldconfig -p | awk '$1 == "libsqlite3.so.0" { path = $NF } END { print path }')
+          test -n "$sqlite"
+          sqlite=$(realpath -e -- "$sqlite")
+          dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:UseAppHost=false --self-contained false --artifacts-path "$RUNNER_TEMP/gateway-build" -o "$RUNNER_TEMP/gateway-app"
+          app="$RUNNER_TEMP/gateway-app/BlockPost.Gateway.dll"
+          python3 checks/gateway-quickstart/run.py "$app" "$sqlite"
+          python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --quic-helper "$RUNNER_TEMP/BlockPost.Quic"
       - name: Test Windows TLS helper
         working-directory: tools/RuSar.GoTls
         run: go test main.go main_test.go
@@ -46,7 +57,7 @@ jobs:
         run: |
           # GitHub's disposable runner gives its preinstalled tools write access to /opt.
           sudo chmod go-w /opt
-          sudo sh install.sh
+          sudo sh install.sh 1.2.5
           test -f /opt/blockpost-gateway/BlockPost.Gateway.dll
           sudo -u blockpost-gateway test -r /etc/blockpost-gateway/exchange.json
           sudo -u blockpost-gateway grep -Fx '[]' /etc/blockpost-gateway/trust.json

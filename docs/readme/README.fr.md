@@ -6,7 +6,7 @@ BlockPost relie des systèmes de confiance par des tunnels chiffrés. La passere
 
 ## Installation
 
-**BlockPost Gateway** inclut des modèles nginx et systemd pour Linux et nécessite ASP.NET Core Runtime 10 ainsi que SQLite 3.37 ou une version ultérieure avec prise en charge des mutex. [Télécharger Gateway 1.2.5 et sa somme SHA‑256](https://github.com/kdenv2604/BlockPost/releases/tag/v1.2.5)
+**BlockPost Gateway** inclut des modèles nginx et systemd pour Linux et nécessite ASP.NET Core Runtime 10 ainsi que SQLite 3.37 ou une version ultérieure avec prise en charge des mutex. [Télécharger Gateway 1.3.0 et sa somme SHA‑256](https://github.com/kdenv2604/BlockPost/releases)
 
 Les tests de bout en bout de Gateway ont été réalisés sous Linux. L’utilitaire QUIC a été compilé de façon croisée pour FreeBSD i386. Le guide de déploiement détaille CONNECT et les transports directs. **BlockPost Server** fournit une administration locale et des modes d’échange supplémentaires. Son guide couvre la configuration à partir des sources. [Déploiement de Gateway](../DEPLOY.md) · [Configuration de Server](../SERVER.md)
 
@@ -16,13 +16,11 @@ La passerelle chiffre les clés privées avec AES-256-GCM avant de les stocker d
 
 ## Mode d’apprentissage des passerelles
 
-Le mode d’apprentissage est désactivé par défaut. Pour l’utiliser, configurez le socket Unix `BLOCKPOST_LEARNING_SOCKET=/run/blockpost-gateway/learning.sock` derrière un point d’accès HTTPS dédié. Ce point d’accès accepte uniquement les certificats clients TLS délivrés par l’autorité de certification de confiance des passerelles partenaires. Le point d’accès WSS des tunnels habituels reste distinct.
+Gateway 1.3.0 utilise TLS 1.3 mutuel sur QUIC, WSS et TLS/TCP. ECDSA P-256 confirme l’identité des deux passerelles. Un échange ECDHE frais fournit le secret des clés de trafic. Le canal protégé désactive RSA, la reprise de session et le 0-RTT.
 
-Définissez d’abord la fonction shell `gateway`. Elle exécute les commandes avec le compte du service, sa configuration et la clé de déverrouillage de son magasin. [Configurer la fonction et l’accès HTTPS](../DEPLOY.md#gateway-learning)
+Ouvrez une fenêtre sur les deux passerelles avec `gateway learning enable 2m` et utilisez une route déjà configurée. Fermez la fenêtre avec `gateway learning disable`. Échangez les résultats de `gateway learning fingerprints` par un canal de confiance et comparez-les avec `gateway learning compare peer.json`. Les deux extrémités doivent utiliser le nouveau protocole.
 
-1. Sur chaque passerelle qui doit recevoir des connexions, ouvrez par exemple une fenêtre de deux heures avec `gateway learning enable 2h`. Consultez l’heure de fin avec `gateway learning status`.
-2. Sur la passerelle émettrice, lancez `gateway learning introduce /etc/blockpost-gateway/peer.json`. Répétez l’opération dans l’autre sens si les deux passerelles doivent accepter des connexions.
-3. Pour fermer la fenêtre plus tôt, lancez `gateway learning disable`. Les passerelles déjà enregistrées conservent leur accès à la route TCP locale configurée.
+[Quick start](../DEPLOY.md#gateway-learning) · [Protocol](../protocol.md)
 
 ## Compiler à partir du code source
 

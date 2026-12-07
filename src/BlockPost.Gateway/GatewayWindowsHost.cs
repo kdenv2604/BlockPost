@@ -1,25 +1,21 @@
 using System.Net;
+using System.Text;
 using System.Security.Authentication;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
-using Microsoft.AspNetCore.Server.Kestrel.Https;
 
-internal sealed record GatewayWindowsSettings(string WssAddress, string? LearningAddress,
-    string CertificateFile, string PrivateKeyFile, string? LearningCaFile)
+internal sealed record GatewayWindowsSettings(string WssAddress, string CertificateFile, string PrivateKeyFile,
+    string? LearningAddress = null, string? LearningCaFile = null)
 {
     public static GatewayWindowsSettings Load(string path)
     {
         var settings = LocalRelaySettings.LoadConfig<GatewayWindowsSettings>(path, "BLOCKPOST_WINDOWS_CONFIG");
         var wss = GatewayDirectSettings.ParseEndpoint(settings.WssAddress);
-        var learning = GatewayDirectSettings.ParseEndpoint(settings.LearningAddress);
-        if (wss is null || wss.Equals(learning) || (learning is null) != (settings.LearningCaFile is null))
-            throw new InvalidDataException("Windows needs a WSS listener and a separate address and CA file for optional enrollment.");
+        if (wss is null)
+            throw new InvalidDataException("Windows needs a WSS listener.");
 
         RequireRegularFile(settings.CertificateFile);
         RequireRegularFile(settings.PrivateKeyFile);
-        if (settings.LearningCaFile is { } caFile)
-            RequireRegularFile(caFile);
         return settings;
     }
 
@@ -33,10 +29,12 @@ internal sealed record GatewayWindowsSettings(string WssAddress, string? Learnin
 
 internal sealed class GatewayWindowsHost : IDisposable
 {
+    private const string ForbiddenPage = """
+        <!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>403 Forbidden</title><style>html{color-scheme:light dark}body{text-align:center}@media(prefers-color-scheme:dark){html{background:#17191c;color:#f2f2f2}}</style><h1>BlockPost</h1><hr><h2>403 Forbidden</h2></html>
+        """;
     private readonly GatewayWindowsSettings _settings;
     private readonly X509Certificate2 _leaf;
     private readonly X509Certificate2Collection _chain = [];
-    private readonly X509Certificate2Collection _learningAuthorities = [];
 
     public GatewayWindowsHost(GatewayWindowsSettings settings)
     {
@@ -44,18 +42,14 @@ internal sealed class GatewayWindowsHost : IDisposable
         _leaf = GatewayTlsCertificate.PrepareForTls(X509Certificate2.CreateFromPemFile(settings.CertificateFile, settings.PrivateKeyFile));
         try
         {
+            GatewayTlsCertificate.RequireEcdsa(_leaf);
             _chain.ImportFromPemFile(settings.CertificateFile);
+            foreach (var certificate in _chain)
+                GatewayTlsCertificate.RequireEcdsa(certificate);
             foreach (var duplicate in _chain.Cast<X509Certificate2>().Where(certificate => certificate.Equals(_leaf)).ToArray())
             {
                 _chain.Remove(duplicate);
                 duplicate.Dispose();
-            }
-            if (settings.LearningCaFile is { } authoritiesFile)
-            {
-                _learningAuthorities.ImportFromPemFile(authoritiesFile);
-                if (_learningAuthorities.Count == 0 || _learningAuthorities.Cast<X509Certificate2>().Any(authority =>
-                        !authority.Extensions.OfType<X509BasicConstraintsExtension>().Any(extension => extension.CertificateAuthority)))
-                    throw new InvalidDataException("The learning CA file must contain only CA certificates.");
             }
         }
         catch
@@ -65,21 +59,16 @@ internal sealed class GatewayWindowsHost : IDisposable
         }
     }
 
-    public WebApplicationBuilder CreateExchangeBuilder() =>
-        CreateBuilder(GatewayDirectSettings.ParseEndpoint(_settings.WssAddress)!, requirePartnerCertificate: false);
-
-    public WebApplicationBuilder CreateLearningBuilder() =>
-        CreateBuilder(GatewayDirectSettings.ParseEndpoint(_settings.LearningAddress)!, requirePartnerCertificate: true);
-
     public void Dispose()
     {
         _leaf.Dispose();
-        foreach (var certificate in _chain.Cast<X509Certificate2>().Concat(_learningAuthorities.Cast<X509Certificate2>()))
+        foreach (var certificate in _chain)
             certificate.Dispose();
     }
 
-    private WebApplicationBuilder CreateBuilder(IPEndPoint endpoint, bool requirePartnerCertificate)
+    public WebApplicationBuilder CreateExchangeBuilder()
     {
+        var endpoint = GatewayDirectSettings.ParseEndpoint(_settings.WssAddress)!;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
         builder.WebHost.PreferHostingUrls(false);
         builder.WebHost.ConfigureKestrel(options =>
@@ -94,31 +83,21 @@ internal sealed class GatewayWindowsHost : IDisposable
                     https.SslProtocols = SslProtocols.Tls13;
                     https.ServerCertificate = _leaf;
                     https.ServerCertificateChain = _chain;
-                    if (requirePartnerCertificate)
-                    {
-                        https.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
-                        https.ClientCertificateValidation = (certificate, offered, _) => VerifyPartnerCertificate(certificate, offered);
-                    }
+                    https.OnAuthenticate = (_, authentication) => authentication.AllowTlsResume = false;
                 });
             });
         });
         return builder;
     }
 
-    private bool VerifyPartnerCertificate(X509Certificate2 certificate, X509Chain? offered)
+    public static Task WriteForbiddenAsync(HttpContext context)
     {
-        using var chain = new X509Chain();
-        var policy = chain.ChainPolicy;
-        // This HTTPS listener accepts only the configured partner trust anchors. Certificates
-        // from the machine's public trust store cannot enroll new gateways.
-        policy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-        policy.CustomTrustStore.AddRange(_learningAuthorities);
-        policy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.2"));
-        policy.RevocationMode = X509RevocationMode.NoCheck;
-        policy.DisableCertificateDownloads = true;
-        if (offered is not null)
-            for (int index = 1; index < offered.ChainElements.Count; index++)
-                policy.ExtraStore.Add(offered.ChainElements[index].Certificate);
-        return chain.Build(certificate);
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        context.Response.ContentType = "text/html; charset=utf-8";
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'sha256-D8bXthgdAsJv30tH/0azoOQYxKX9Ofl3S4+vlLdgu4g='";
+        context.Response.Headers.XContentTypeOptions = "nosniff";
+        return context.Response.WriteAsync(ForbiddenPage, Encoding.UTF8, context.RequestAborted);
     }
+
 }

@@ -1,6 +1,16 @@
 # BlockPost Gateway TCP protocol
 
-This document describes the public Gateway's `blockpost-tcp-v1` profile. It carries a bidirectional TCP byte stream to a named route. The receiving gateway resolves that name to a configured upstream host and port. The optional local CONNECT listener selects an exact configured `host:port` mapping to a peer and route.
+## Gateway TLS 1.3 profile
+
+The public Gateway uses mutual TLS 1.3 over WebSocket binary data on QUIC, WSS, or TLS/TCP. The outer QUIC and direct TCP ALPN is `blockpost-inner-stream/1`. Each inner connection authenticates the peers with ECDSA P-256 CertificateVerify and derives fresh traffic keys with ECDHE. Session resumption and early data are disabled for the inner connection.
+
+The client sends byte `2`, a 16-bit big-endian UTF-8 length, and the configured route name. The gateway admits the verified identity to that route and answers with byte `2`. The two directions then carry raw TCP bytes inside TLS. A TLS close notification ends one direction and leaves the other available for the response.
+
+The client pins the peer SPKI for the configured destination. Local learning can create a pin on an exact route while its window is open. The receiving gateway uses the observed address and route for the incoming pin and applies its local authorization rules. A key mismatch ends the connection. For self-signed IP transports, the outer certificate also requires the IP in SAN. [Quick start](DEPLOY.md#gateway-learning) · [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html)
+
+## Legacy profile in Gateway 1.2.5
+
+The sections below describe `blockpost-tcp-v1` for operating or migrating installations of Gateway 1.2.5. The public Gateway in this branch accepts the TLS 1.3 profile above.
 
 ## Transport and framing
 

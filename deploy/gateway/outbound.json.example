@@ -7,9 +7,7 @@
       "quic": "quic://peer.example.net:443",
       "wss": "wss://peer.example.net:443/blockpost/v1/tunnel",
       "tcp": "tls://peer.example.net:8443",
-      "signingSpki": null,
-      "encryptionSpki": null,
-      "introductionFile": "/etc/blockpost-gateway/peer.json"
+      "signingSpki": null
     }
   ]
 }

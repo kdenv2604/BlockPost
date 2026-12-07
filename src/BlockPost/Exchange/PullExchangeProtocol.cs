@@ -59,7 +59,7 @@ public static class PullExchangeProtocol
     public const int MaximumHttpSliceBytes = 32 * 1024;
     public const int MetadataBytes = 32768;
     public const int FrameBytes = MetadataBytes + PullSpool.PartBytes + 4 + 16 + 12 + 16;
-    public const int RequiredEnvelopeBytes = 2 * 1024 * 1024;
+    public const int RequiredEnvelopeBytes = PullBodyLimits.RequiredEnvelopeBytes;
     public static readonly TimeSpan ProcessingDeadline = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan ProcessingPollInterval = TimeSpan.FromSeconds(5);
     private const int IdBytes = 16;

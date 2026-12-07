@@ -3,7 +3,7 @@ WORKDIR /src
 COPY Directory.Build.props LICENSE ./
 COPY licenses/ licenses/
 COPY src/ src/
-RUN dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release --no-self-contained -o /app
+RUN dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release --no-self-contained -p:BlockPostGatewayOnly=true -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble
 RUN apt-get update \

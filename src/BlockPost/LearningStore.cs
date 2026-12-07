@@ -146,7 +146,7 @@ public sealed class LearningStore
     {
         if (tcpRoute is not null)
             ArgumentException.ThrowIfNullOrWhiteSpace(tcpRoute);
-        if (role is not (ExchangeProtocol.ClientRole or ExchangeProtocol.GatewayRole) ||
+        if (role is not (PeerRoleNames.Client or PeerRoleNames.Gateway) ||
             string.IsNullOrWhiteSpace(name) || name.Length > 128 || name.Any(char.IsControl) ||
             address is { } host && (host.Length is 0 or > 260 || host.Any(char.IsControl)) ||
             observedIp is { } ip && !IPAddress.TryParse(ip, out _) ||

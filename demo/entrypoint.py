@@ -59,8 +59,7 @@ def initialize_gateway():
     )
     output = subprocess.check_output([*GATEWAY, "init"], text=True, timeout=30)
     values = dict(line.split("=", 1) for line in output.splitlines())
-    return {"signingSpki": values["BLOCKPOST_SIGNING_SPKI"],
-            "encryptionSpki": values["BLOCKPOST_ENCRYPTION_SPKI"]}
+    return {"signingSpki": values["BLOCKPOST_SIGNING_SPKI"]}
 
 
 def wait_for_peer():
@@ -162,7 +161,7 @@ def run_sender(keys):
     outbound = STATE / "outbound.json"
     write_json(outbound, {"listenPort": 18448, "routes": [{
         "authority": "service.blockpost.test:8080", "route": ROUTE, "tcp": "tls://gateway-b:8443",
-        "signingSpki": peer["signingSpki"], "encryptionSpki": peer["encryptionSpki"],
+        "signingSpki": peer["signingSpki"],
     }]})
     os.environ.update(BLOCKPOST_OUTBOUND_CONFIG=str(outbound), SSL_CERT_FILE=str(ca))
     os.execvp(GATEWAY[0], [*GATEWAY, "serve"])

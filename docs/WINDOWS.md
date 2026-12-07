@@ -1,6 +1,6 @@
 # BlockPost Gateway на Windows Server
 
-Используйте Windows Server 2022 или новее на x64 либо Windows 11 с ASP.NET Core Runtime 10. Установите нативную SQLite версии 3.37 или новее с поддержкой мьютексов. Выберите сборку Gateway и SQLite для той же архитектуры, что и Windows. Gateway принимает WSS и отдельный вход знакомства по mTLS напрямую через Kestrel. TLS/TCP и QUIC включаются отдельной конфигурацией. Один процесс также принимает локальный CONNECT для выбранных приложений.
+Используйте Windows Server 2022 или новее на x64 либо Windows 11 с ASP.NET Core Runtime 10. Установите нативную SQLite версии 3.37 или новее с поддержкой мьютексов. Выберите сборку Gateway и SQLite для той же архитектуры, что и Windows. Gateway принимает WSS напрямую через Kestrel. TLS/TCP и QUIC включаются отдельной конфигурацией. Один процесс также принимает локальный CONNECT для выбранных приложений.
 
 ## Установить файлы и задать права
 
@@ -58,16 +58,17 @@ Get-Service -Name $service
 & $gateway direction status
 ```
 
-Для установки только с WSS уберите `BLOCKPOST_DIRECT_CONFIG` из параметров. Для исходящих туннелей добавьте `BLOCKPOST_OUTBOUND_CONFIG` с абсолютным путём к настройкам CONNECT. Используйте [общий пример](../deploy/gateway/outbound.json.example) и замените пути Linux на абсолютные пути Windows, включая путь к `introductionFile`, если оно используется.
+Для установки только с WSS уберите `BLOCKPOST_DIRECT_CONFIG` из параметров. Для исходящих туннелей добавьте `BLOCKPOST_OUTBOUND_CONFIG` с абсолютным путём к настройкам CONNECT. [Общий пример](../deploy/gateway/outbound.json.example)
 
 В Windows Firewall откройте нужные порты для адресов партнёров. В примерах используются TCP 443 для WSS, UDP 443 для QUIC и TCP 8444 для прямого TLS/TCP. Стандартный HTTPS-запрос к входу WSS получает `403`. При перезапуске службы настройки направлений сохраняются. Команды `direction incoming|outgoing on|off` выполняйте локально в PowerShell с повышенными правами.
 
-## Настроить знакомство по mTLS
+## Настроить знакомство шлюзов
 
-В `listeners.json` укажите отдельный `learningAddress`, например `0.0.0.0:4443`, и `learningCaFile` с сертификатами УЦ партнёров в PEM. Настройте `introductionFile` у исходящих маршрутов и установите доверие к HTTPS-сертификатам партнёров в хранилище сертификатов компьютера. Сервис открывает вход знакомства только для клиентских сертификатов настроенного УЦ. Настройки маршрутов и команды `learning` работают так же, как при установке на Unix. [Обучение и CONNECT](DEPLOY.md#gateway-learning)
+Для знакомства используется штатный транспорт по уже настроенному маршруту. Для подключения по IP можно использовать самоподписанный сертификат ECDSA с этим IP в SAN. После первого обмена сверьте полные SHA‑256 отпечатки через доверенный канал. [Обучение и CONNECT](DEPLOY.md#gateway-learning)
 
 ```powershell
-Restart-Service -Name $service
-& $gateway learning enable 2h
+& $gateway learning enable 2m
 & $gateway learning status
+& $gateway learning disable
+& $gateway learning fingerprints
 ```

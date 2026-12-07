@@ -8,6 +8,7 @@ namespace BlockPost.Exchange;
 
 public sealed record PullBodyLimits(long? MaximumRequestBodyBytes = null, long? MaximumResponseBodyBytes = null)
 {
+    public const int RequiredEnvelopeBytes = 2 * 1024 * 1024;
     [JsonIgnore]
     public bool IsValid => MaximumRequestBodyBytes is not < 0 && MaximumResponseBodyBytes is not < 0;
 }

@@ -10,8 +10,8 @@ using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using BlockPost.Exchange;
 
-internal sealed record GatewayDirectSettings(string? TcpAddress, string? QuicAddress,
-    string CertificateFile, string PrivateKeyFile, string? QuicHelper)
+internal sealed record GatewayDirectSettings(string CertificateFile, string PrivateKeyFile,
+    string? TcpAddress = null, string? QuicAddress = null, string? QuicHelper = null)
 {
     public static GatewayDirectSettings Load(string path)
     {
@@ -44,9 +44,9 @@ internal sealed record GatewayDirectSettings(string? TcpAddress, string? QuicAdd
 
 internal static class GatewayDirectService
 {
-    private static readonly SslApplicationProtocol Alpn = new("blockpost-stream/1");
+    private static readonly SslApplicationProtocol Alpn = new("blockpost-inner-stream/1");
 
-    public static async Task RunAsync(GatewayDirectSettings settings, string exchangeSocket, GatewayTunnelEndpoint handler,
+    public static async Task RunAsync(GatewayDirectSettings settings, string exchangeSocket, GatewaySecureInbound handler,
         int maximumHandshakes, TimeSpan timeout, TaskCompletionSource ready, CancellationToken stopping)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stopping);
@@ -65,7 +65,10 @@ internal static class GatewayDirectService
             if (tcpAddress is not null)
             {
                 leaf = GatewayTlsCertificate.PrepareForTls(X509Certificate2.CreateFromPemFile(settings.CertificateFile, settings.PrivateKeyFile));
+                GatewayTlsCertificate.RequireEcdsa(leaf);
                 chain.ImportFromPemFile(settings.CertificateFile);
+                foreach (var certificate in chain)
+                    GatewayTlsCertificate.RequireEcdsa(certificate);
                 foreach (var duplicate in chain.Cast<X509Certificate2>().Where(cert => cert.Equals(leaf)).ToArray())
                 {
                     chain.Remove(duplicate);
@@ -75,6 +78,7 @@ internal static class GatewayDirectService
                 {
                     ServerCertificateContext = SslStreamCertificateContext.Create(leaf, chain, offline: true),
                     EnabledSslProtocols = SslProtocols.Tls13,
+                    AllowTlsResume = false,
                     ApplicationProtocols = [Alpn]
                 };
                 tcp = Bind(tcpAddress);
@@ -91,7 +95,7 @@ internal static class GatewayDirectService
                     UseShellExecute = false,
                     RedirectStandardOutput = true
                 };
-                foreach (string argument in new[] { "serve", quicAddress.ToString(), bridgePath, settings.CertificateFile, settings.PrivateKeyFile })
+                foreach (string argument in new[] { "serve-inner", quicAddress.ToString(), bridgePath, settings.CertificateFile, settings.PrivateKeyFile })
                     start.ArgumentList.Add(argument);
                 quic = Process.Start(start) ?? throw new IOException("Could not start the QUIC helper.");
                 using var startup = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -163,7 +167,7 @@ internal static class GatewayDirectService
     }
 
     private static async Task ServeAsync(Socket listener, SslServerAuthenticationOptions? tls, SemaphoreSlim capacity,
-        GatewayTunnelEndpoint handler, TimeSpan timeout, CancellationToken stopping)
+        GatewaySecureInbound handler, TimeSpan timeout, CancellationToken stopping)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         var active = new HashSet<Task>();
@@ -198,15 +202,29 @@ internal static class GatewayDirectService
             {
                 try
                 {
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    deadline.CancelAfter(timeout);
                     if (tls is null)
                     {
+                        // Помощник сообщает адрес подтверждённого QUIC-соединения через закрытый Unix-сокет.
+                        // Удалённая сторона передаёт только поток после этого служебного заголовка.
+                        byte[] header = new byte[21];
+                        await stream.ReadExactlyAsync(header, deadline.Token);
+                        if (!header.AsSpan(0, 4).SequenceEqual("BPI1"u8))
+                            return;
+                        var source = header[4] switch
+                        {
+                            4 when header.AsSpan(9).IndexOfAnyExcept((byte)0) < 0 => new IPAddress(header.AsSpan(5, 4)),
+                            6 => new IPAddress(header.AsSpan(5, 16)),
+                            _ => null
+                        };
+                        if (source is null)
+                            return;
                         using var channel = WebSocket.CreateFromStream(stream, true, null, Timeout.InfiniteTimeSpan);
-                        await handler.RunDirectAsync(channel, null, lifetime.Token);
+                        await handler.RunDirectAsync(channel, source, lifetime.Token);
                         return;
                     }
                     using var encrypted = new SslStream(stream);
-                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                    deadline.CancelAfter(timeout);
                     await encrypted.AuthenticateAsServerAsync(tls, deadline.Token);
                     if (encrypted.NegotiatedApplicationProtocol != Alpn)
                         return;

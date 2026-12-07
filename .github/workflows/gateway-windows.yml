@@ -1,11 +1,10 @@
-name: Gateway on Windows Server 2022
+name: Gateway on native Windows
 
 on:
   push:
-    branches: [main]
     paths:
       - '.github/workflows/gateway-windows.yml'
-      - 'checks/gateway-windows/**'
+      - 'checks/gateway-quickstart/**'
       - 'src/**'
       - 'tools/**'
   workflow_dispatch:
@@ -14,8 +13,18 @@ permissions:
   contents: read
 
 jobs:
-  windows-server:
-    runs-on: windows-2022
+  windows-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows-2022
+            rid: win-x64
+            goarch: amd64
+          - host: windows-11-arm
+            rid: win-arm64
+            goarch: arm64
+    runs-on: ${{ matrix.host }}
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
@@ -31,18 +40,23 @@ jobs:
       - name: Build Gateway and QUIC helper
         shell: pwsh
         run: |
-          dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -r win-x64 --self-contained false -o "$env:RUNNER_TEMP\gateway"
+          if ((go env GOARCH) -ne '${{ matrix.goarch }}') { throw 'Expected native Go architecture.' }
+          dotnet --info
+          dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -r ${{ matrix.rid }} --self-contained false -p:BlockPostGatewayOnly=true -o "$env:RUNNER_TEMP\gateway"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location tools/BlockPost.Quic
           $env:CGO_ENABLED = '0'
           go build -mod=readonly -trimpath -o "$env:RUNNER_TEMP\BlockPost.Quic.exe" .
           exit $LASTEXITCODE
-      - name: Verify Windows service, enrollment and encrypted transports
+      - name: Verify discovery, mutual authentication, and all three transports
         shell: pwsh
-        env:
-          BLOCKPOST_CHECK_ROOT: 'C:\'
         run: |
           $env:Path = "$env:ProgramFiles\Git\usr\bin;$env:Path"
-          $dotnet = (Get-Command dotnet.exe).Source
-          python -u checks/gateway-windows/run.py "$env:RUNNER_TEMP\gateway" "$env:RUNNER_TEMP\BlockPost.Quic.exe" $dotnet
+          $app = "$env:RUNNER_TEMP\gateway\BlockPost.Gateway.dll"
+          $sqlite = "$env:SystemRoot\System32\winsqlite3.dll"
+          python -u checks/gateway-quickstart/run.py $app $sqlite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -u checks/gateway-quickstart/run.py $app $sqlite --wss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -u checks/gateway-quickstart/run.py $app $sqlite --quic-helper "$env:RUNNER_TEMP\BlockPost.Quic.exe"
           exit $LASTEXITCODE

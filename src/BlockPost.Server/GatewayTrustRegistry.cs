@@ -42,7 +42,7 @@ internal sealed class GatewayTrustRegistry
         // Внешний список ограничивает явные допуски. Записи обучения действуют только
         // на локальном входе, даже если их отпечаток по ошибке добавили во внешний список.
         if (wanKeyIds is not null)
-            return explicitEntry?.Role == ExchangeProtocol.GatewayRole ? explicitEntry : null;
+            return explicitEntry?.Role == PeerRoleNames.Gateway ? explicitEntry : null;
         if (explicitEntry is not null)
             return explicitEntry;
 
@@ -103,7 +103,7 @@ internal sealed class GatewayTrustRegistry
 
     private byte[] ValidateEntry(GatewayTrustEntry entry)
     {
-        if (entry is null || entry.Role is not (ExchangeProtocol.ClientRole or ExchangeProtocol.GatewayRole) ||
+        if (entry is null || entry.Role is not (PeerRoleNames.Client or PeerRoleNames.Gateway) ||
             entry.SigningSpki is not { Length: > 0 and <= 512 } || entry.Origins is null ||
             entry.Origins.Length + (entry.TcpRoutes?.Length ?? 0) == 0 ||
             entry.Origins.Any(origin => !_httpRoutes.ContainsOrigin(origin)) ||

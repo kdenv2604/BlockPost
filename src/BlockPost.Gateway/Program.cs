@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using System.Security.Cryptography.X509Certificates;
 using BlockPost;
 using BlockPost.Administration;
 using BlockPost.Exchange;
@@ -15,11 +16,11 @@ try
         return 0;
     }
 
-    if (args is not (["init"] or ["serve"] or ["learning", "status" or "disable"] or
-        ["learning", "enable" or "introduce", _] or ["direction", "status"] or
+    if (args is not (["init"] or ["serve"] or ["learning", "status" or "disable" or "fingerprints"] or
+        ["learning", "enable" or "compare", _] or ["direction", "status"] or
         ["direction", "incoming" or "outgoing", "on" or "off"]))
     {
-        Console.Error.WriteLine("Usage: BlockPost.Gateway.dll init | serve | --version | learning status | learning disable | learning enable <duration> | learning introduce <peer.json>");
+        Console.Error.WriteLine("Usage: BlockPost.Gateway.dll init | serve | --version | learning status | learning disable | learning enable <duration> | learning fingerprints | learning compare <peer.json>");
         Console.Error.WriteLine("       BlockPost.Gateway.dll direction status | direction <incoming|outgoing> <on|off>");
         return 2;
     }
@@ -28,17 +29,13 @@ try
     // The backend address comes from the operator's configuration. A request can only
     // name the configured route, so the profile cannot be used as a general outbound proxy.
     if (settings.SocketPath is not { } socketPath || settings.HttpRoutes.Length != 0 ||
-        settings.Wan is not null || settings.Pull is not null ||
-        settings.TcpRoutes is not [{ UpstreamHost: "127.0.0.1" or "::1", Name: var tcpRoute }])
-        throw new InvalidDataException("An absolute socketPath and exactly one loopback TCP route are required.");
+        settings.Wan is not null || settings.Pull is not null || settings.TcpRoutes.Length == 0 ||
+        settings.TcpRoutes.Any(route => route is not { UpstreamHost: "127.0.0.1" or "::1" }))
+        throw new InvalidDataException("An absolute socketPath and explicitly configured loopback TCP routes are required.");
     var windowsConfig = OperatingSystem.IsWindows() ? OptionalAbsolutePath("BLOCKPOST_WINDOWS_CONFIG") : null;
     var windowsSettings = windowsConfig is null ? null : GatewayWindowsSettings.Load(windowsConfig);
     if (args is ["serve"] && OperatingSystem.IsWindows() && windowsSettings is null)
         throw new InvalidDataException("Set BLOCKPOST_WINDOWS_CONFIG to the Windows TLS listener configuration.");
-    var learningSocket = OperatingSystem.IsWindows() ? null : OptionalAbsolutePath("BLOCKPOST_LEARNING_SOCKET");
-    if (learningSocket is not null && learningSocket == Path.GetFullPath(socketPath))
-        throw new InvalidDataException("The Gateway tunnel and learning sockets must be different.");
-    bool learningConfigured = learningSocket is not null || windowsSettings?.LearningAddress is not null;
     var controlPath = GatewayDirectionControl.SocketPath(socketPath);
     if (args[0] == "direction")
     {
@@ -47,13 +44,12 @@ try
         return 0;
     }
 
-    var keys = new VaultExchangeKeyStore(RequiredAbsolutePath("BLOCKPOST_VAULT_DB"), settings.SqliteLibrary,
+    var keys = new GatewaySigningIdentityStore(RequiredAbsolutePath("BLOCKPOST_VAULT_DB"), settings.SqliteLibrary,
         RequiredAbsolutePath("BLOCKPOST_VAULT_KEY_FILE"), RequiredSetting("BLOCKPOST_VAULT_SCOPE"));
     var stateDirectory = Path.GetDirectoryName(Path.GetFullPath(settings.DatabaseFile))!;
     var state = new GatewayState(stateDirectory, keys);
     var routes = new TcpRouteTable(settings.TcpRoutes);
     var httpRoutes = new HttpRouteTable([]);
-    var staticTrust = new GatewayTrustRegistry(settings.TrustFile, httpRoutes, routes);
 
     void ValidateInstallation(string directory, Guid installationId)
     {
@@ -94,29 +90,29 @@ try
         }
 
         using var configured = keys.Load();
-        Console.WriteLine($"BLOCKPOST_SIGNING_SPKI={Convert.ToBase64String(configured.ExportSigningSpki())}");
-        Console.WriteLine($"BLOCKPOST_ENCRYPTION_SPKI={Convert.ToBase64String(configured.ExportEncryptionSpki())}");
+        Console.WriteLine($"BLOCKPOST_SIGNING_SPKI={Convert.ToBase64String(configured.ExportSubjectPublicKeyInfo())}");
         return 0;
     }
 
     var readyId = state.Gate.OpenExisting(ValidateInstallation);
     var blacklist = BlacklistStore.OpenExistingExternal(settings.DatabaseFile, settings.SqliteLibrary);
     var learning = blacklist.OpenLearningStore(readyId);
+    var peers = new GatewayPeerStore(stateDirectory);
     if (args[0] == "learning")
     {
-        if (args is ["learning", "introduce", var peerFile])
+        if (args[1] is "fingerprints" or "compare")
         {
-            var peer = await GatewayIntroductionClient.IntroduceAsync(peerFile, keys, settings.MaximumLifetimeSeconds,
-                TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
-            Console.WriteLine($"BLOCKPOST_PEER_SIGNING_SPKI={peer.SigningSpki}");
-            Console.WriteLine($"BLOCKPOST_PEER_ENCRYPTION_SPKI={peer.EncryptionSpki}");
+            using var signing = keys.Load();
+            string publicKey = Convert.ToBase64String(signing.ExportSubjectPublicKeyInfo());
+            Console.WriteLine(args is ["learning", "compare", var peerFile]
+                ? peers.Compare(publicKey, ReadPeerReport(peerFile))
+                : peers.Report(publicKey));
             return 0;
         }
 
         var status = args switch
         {
-            ["learning", "enable", var duration] when learningConfigured => learning.Enable(ParseDuration(duration)),
-            ["learning", "enable", _] => throw new InvalidOperationException("Configure the separate enrollment listener to enable learning."),
+            ["learning", "enable", var duration] => learning.Enable(ParseDuration(duration)),
             ["learning", "disable"] => learning.Disable(),
             _ => learning.ReadStatus()
         };
@@ -126,17 +122,22 @@ try
 
     var trust = new GatewayTrustRegistry(settings.TrustFile, httpRoutes, routes, learning: learning);
     using var directions = new GatewayDirectionControl(stateDirectory);
-    var protocol = new TunnelProtocol(new CompactJose(settings.MaximumEnvelopeBytes));
     var transportTimeout = TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds);
-    var tunnel = new GatewayTunnelEndpoint(state, trust, blacklist, blacklist.OpenReplayStore(readyId), routes,
-        protocol, readyId, settings.MaximumTunnelHandshakeBytes,
-        settings.MaximumLifetimeSeconds, settings.AllowedClockSkewSeconds, transportTimeout,
-        settings.MaximumConcurrentTunnels, enterIncoming: directions.EnterIncoming);
+    X509Certificate2 CreateIdentityCertificate()
+    {
+        if (state.Gate.OpenExisting(ValidateInstallation) != readyId)
+            throw new InvalidOperationException("The installation changed while the Gateway was running.");
+        using var signing = keys.Load();
+        return GatewayTlsChannel.CreateCertificate(signing);
+    }
+
+    var tunnel = new GatewaySecureInbound(routes, trust, blacklist, learning, peers, CreateIdentityCertificate, state.OpenJournal,
+        transportTimeout, settings.MaximumConcurrentTunnels, directions.EnterIncoming);
     var directPath = OptionalAbsolutePath("BLOCKPOST_DIRECT_CONFIG");
     var direct = directPath is null ? null : GatewayDirectSettings.Load(directPath);
     var outboundPath = OptionalAbsolutePath("BLOCKPOST_OUTBOUND_CONFIG");
     var outbound = outboundPath is null ? null : new GatewayOutboundService(GatewayOutboundSettings.Load(outboundPath),
-        stateDirectory, keys, learning, protocol, settings.MaximumLifetimeSeconds, settings.MaximumTunnelHandshakeBytes,
+        stateDirectory, CreateIdentityCertificate, learning, peers, blacklist,
         settings.MaximumConcurrentTunnels, transportTimeout, OptionalAbsolutePath("BLOCKPOST_QUIC_HELPER") ?? direct?.QuicHelper,
         enterOutgoing: directions.EnterOutgoing);
 
@@ -149,12 +150,9 @@ try
     exchange.UseWebSockets();
     exchange.MapGet("/blockpost/v1/tunnel", RunTunnelAsync);
     if (windowsHost is not null)
-        exchange.MapFallback("{**path}", () => Results.StatusCode(StatusCodes.Status403Forbidden));
-    await using var enrollment = learningConfigured ? BuildEnrollment() : null;
+        exchange.MapFallback("{**path}", GatewayWindowsHost.WriteForbiddenAsync);
     await using var control = directions.BuildHost(controlPath);
     await exchange.StartAsync();
-    if (enrollment is not null)
-        await enrollment.StartAsync();
     await control.StartAsync();
     using var stopping = CancellationTokenSource.CreateLinkedTokenSource(exchange.Lifetime.ApplicationStopping);
     var transports = new List<Task>();
@@ -190,34 +188,9 @@ try
     {
         if (windowsHost is null || context.WebSockets.IsWebSocketRequest)
             return tunnel.RunAsync(context);
-        context.Response.StatusCode = StatusCodes.Status403Forbidden;
-        return Task.CompletedTask;
+        return GatewayWindowsHost.WriteForbiddenAsync(context);
     }
 
-    WebApplication BuildEnrollment()
-    {
-        // The separate listener requires partner mTLS, either locally on Windows or at the Unix proxy.
-        var enrollmentBuilder = windowsHost?.CreateLearningBuilder() ?? LocalAdministrationHost.CreateBuilder(learningSocket!);
-        enrollmentBuilder.Logging.ClearProviders();
-        var app = enrollmentBuilder.Build();
-        var introduction = new GatewayIntroductionEndpoint(state, blacklist, learning, staticTrust.HasExplicitTrust,
-            readyId, settings.MaximumLifetimeSeconds, settings.AllowedClockSkewSeconds,
-            TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds), tcpRoute);
-        app.MapPost(PeerIntroductionProtocol.Path, (Func<HttpContext, Task<IResult>>)introduction.IntroduceAsync);
-        app.MapGet(GatewayIntroductionClient.KeysPath, (HttpContext context) =>
-        {
-            if (!learning.ReadStatus().IsActive || state.Gate.OpenExisting(ValidateInstallation) != readyId)
-                return Results.NotFound();
-            using var bundle = keys.Load();
-            context.Response.Headers.CacheControl = "no-store";
-            return Results.Json(new
-            {
-                signingSpki = Convert.ToBase64String(bundle.ExportSigningSpki()),
-                encryptionSpki = Convert.ToBase64String(bundle.ExportEncryptionSpki())
-            });
-        });
-        return app;
-    }
 }
 catch (Exception error) when (error is not OutOfMemoryException)
 {
@@ -227,7 +200,7 @@ catch (Exception error) when (error is not OutOfMemoryException)
         HttpRequestException { StatusCode: { } status } => $" status={(int)status}",
         _ => string.Empty
     };
-    Console.Error.WriteLine($"BLOCKPOST_GATEWAY_FAILED type={error.GetType().Name}{stateCode}");
+    Console.Error.WriteLine($"BLOCKPOST_GATEWAY_FAILED type={error.GetType().Name} hresult=0x{error.HResult:X8}{stateCode}");
     return 1;
 }
 
@@ -247,6 +220,16 @@ static string RequiredSetting(string name) =>
     Environment.GetEnvironmentVariable(name) is { } value && !string.IsNullOrWhiteSpace(value)
         ? value
         : throw new ArgumentException($"A value is required in {name}.");
+
+static string ReadPeerReport(string path)
+{
+    using var file = File.OpenRead(path);
+    var buffer = new byte[GatewayPeerStore.MaximumReportBytes + 1];
+    int count = file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+    if (count == buffer.Length)
+        throw new InvalidDataException("The fingerprint report is too large.");
+    return new System.Text.UTF8Encoding(false, true).GetString(buffer, 0, count);
+}
 
 static TimeSpan ParseDuration(string value)
 {

@@ -51,7 +51,7 @@ internal sealed record GatewayExchangeSettings(
             settings.TcpRoutes is null || settings.HttpRoutes.Length + settings.TcpRoutes.Length == 0 ||
             settings.MaximumConcurrentTunnels is < 1 or > 1024 ||
             settings.MaximumTunnelHandshakeBytes is < 2048 or > 65536 ||
-            settings.Pull is { } pull && (settings.MaximumEnvelopeBytes < PullExchangeProtocol.RequiredEnvelopeBytes ||
+            settings.Pull is { } pull && (settings.MaximumEnvelopeBytes < PullBodyLimits.RequiredEnvelopeBytes ||
                 pull.MaximumSpoolBytes is <= 0 ||
                 pull.MaximumConcurrentTransfers is < TransferLimitStore.Minimum or > TransferLimitStore.Maximum ||
                 pull.MaximumQueuedTransfers is < TransferLimitStore.MinimumQueueMaximum or > TransferLimitStore.MaximumQueueMaximum ||

@@ -2,7 +2,7 @@ using BlockPost.Audit;
 using BlockPost.Installation;
 using BlockPost.Security;
 
-internal sealed class GatewayState : ITunnelHost
+internal sealed class GatewayState
 {
     private const UnixFileMode PrivateDirectory =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
@@ -10,9 +10,9 @@ internal sealed class GatewayState : ITunnelHost
     private readonly string _cardDirectory;
     private readonly string _dataDirectory;
     private readonly string _journalDirectory;
-    private readonly IExchangeKeyStore _keys;
+    private readonly GatewaySigningIdentityStore _keys;
 
-    public GatewayState(string stateDirectory, IExchangeKeyStore keys)
+    public GatewayState(string stateDirectory, GatewaySigningIdentityStore keys)
     {
         _cardDirectory = Path.Combine(stateDirectory, "card");
         _dataDirectory = Path.Combine(stateDirectory, "data");
@@ -22,7 +22,6 @@ internal sealed class GatewayState : ITunnelHost
     }
 
     public InstallationGate Gate { get; }
-    public IExchangeKeyStore Keys() => _keys;
     public DailyConnectionJournal OpenJournal() => new(_journalDirectory, TimeZoneInfo.Utc);
 
     public void ValidateReadyState(string directory, Guid installationId)

@@ -24,7 +24,6 @@ import (
 )
 
 const (
-	protocol             = "blockpost-stream/1"
 	statusReady          = byte(0)
 	statusUnavailable    = byte(1)
 	statusRejected       = byte(2)
@@ -44,17 +43,20 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) bool {
-	if len(args) != 0 && args[0] == "dial" {
-		if len(args) != 3 || !validEndpoint(args[1]) || !validServerName(args[2]) {
+	if len(args) != 0 && args[0] == "dial-inner" {
+		if len(args) != 3 || !validEndpoint(args[1]) ||
+			(!validServerName(args[2]) && net.ParseIP(args[2]) == nil) {
 			_ = writeStatus(os.Stdout, statusRejected)
 			fmt.Fprintln(os.Stderr, "QUIC dial configuration rejected")
 			return false
 		}
-		return dial(ctx, args[1], args[2], os.Stdin, os.Stdout)
+		security := innerClientTLSConfig(args[2])
+		security.ServerName = args[2]
+		return dial(ctx, args[1], security, os.Stdin, os.Stdout)
 	}
-	if len(args) != 5 || args[0] != "serve" || !validEndpoint(args[1]) ||
+	if len(args) != 5 || args[0] != "serve-inner" || !validEndpoint(args[1]) ||
 		!filepath.IsAbs(args[2]) || !filepath.IsAbs(args[3]) || !filepath.IsAbs(args[4]) {
-		fmt.Fprintln(os.Stderr, "QUIC usage: serve <udpHost:port> <absolutePrivateBridgeUnixSocket> <absoluteFullchainPEM> <absolutePrivateKeyPEM> | dial <udpHost:port> <TLS-server-name>")
+		fmt.Fprintln(os.Stderr, "QUIC usage: serve-inner <udpHost:port> <absolutePrivateBridgeUnixSocket> <absoluteCertificatePEM> <absolutePrivateKeyPEM> | dial-inner <udpHost:port> <TLS-server-name>")
 		return false
 	}
 	if err := serve(ctx, args[1], args[2], args[3], args[4], os.Stdout); err != nil {
@@ -94,7 +96,7 @@ func tlsConfig() *tls.Config {
 	return &tls.Config{
 		MinVersion:             tls.VersionTLS13,
 		MaxVersion:             tls.VersionTLS13,
-		NextProtos:             []string{protocol},
+		NextProtos:             []string{innerProtocol},
 		SessionTicketsDisabled: true,
 	}
 }
@@ -127,9 +129,7 @@ func writeStatus(output io.Writer, status byte) error {
 	return err
 }
 
-func dial(ctx context.Context, address, name string, input, output *os.File) bool {
-	security := tlsConfig()
-	security.ServerName = name
+func dial(ctx context.Context, address string, security *tls.Config, input, output *os.File) bool {
 	connecting, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	conn, err := quic.DialAddr(connecting, address, security, quicConfig(false))
 	cancel()
@@ -203,7 +203,8 @@ func unavailable(err error) bool {
 	var transport *quic.TransportError
 	var application *quic.ApplicationError
 	var version *quic.VersionNegotiationError
-	if errors.As(err, &transport) || errors.As(err, &application) || errors.As(err, &version) {
+	if errors.As(err, &transport) || errors.As(err, &application) || errors.As(err, &version) ||
+		errors.Is(err, errInvalidInnerCertificate) {
 		return false
 	}
 	// quic-go может вернуть таймаут ожидания пакетов ещё до завершения рукопожатия.
@@ -230,6 +231,9 @@ func serve(ctx context.Context, address, bridge, certPath, keyPath string, outpu
 		return errors.New("QUIC server TLS identity could not load")
 	}
 	security := tlsConfig()
+	if err := validateInnerCertificateChain(certificate.Certificate, time.Now()); err != nil {
+		return err
+	}
 	security.Certificates = []tls.Certificate{certificate}
 	packet, err := net.ListenPacket("udp", address)
 	if err != nil {
@@ -260,11 +264,17 @@ func serve(ctx context.Context, address, bridge, certPath, keyPath string, outpu
 			}
 			return errors.New("QUIC listener stopped accepting connections")
 		}
+		// Последующая миграция QUIC не меняет адрес для допуска к внутреннему TLS.
+		header, ok := innerSourceHeader(conn.RemoteAddr())
+		if !ok {
+			_ = conn.CloseWithError(1, "invalid bridge source")
+			continue
+		}
 		select {
 		case active <- struct{}{}:
 			workers.Go(func() {
 				defer func() { <-active }()
-				bridgeConnection(ctx, conn, bridge)
+				bridgeConnection(ctx, conn, bridge, header[:])
 			})
 		default:
 			_ = conn.CloseWithError(1, "connection limit reached")
@@ -285,7 +295,7 @@ func validBridge(path string) bool {
 	return err == nil && directory.IsDir() && (runtime.GOOS == "windows" || directory.Mode().Perm()&0o077 == 0)
 }
 
-func bridgeConnection(ctx context.Context, conn *quic.Conn, bridge string) {
+func bridgeConnection(ctx context.Context, conn *quic.Conn, bridge string, sourceHeader []byte) {
 	defer conn.CloseWithError(0, "")
 	opening, cancel := context.WithTimeout(ctx, openStreamTimeout)
 	stream, err := conn.AcceptStream(opening)
@@ -301,6 +311,10 @@ func bridgeConnection(ctx context.Context, conn *quic.Conn, bridge string) {
 	}
 	socket := local.(*net.UnixConn)
 	defer socket.Close()
+	if err := writeInnerSourceHeader(socket, sourceHeader); err != nil {
+		_ = conn.CloseWithError(1, "bridge source unavailable")
+		return
+	}
 	stop := context.AfterFunc(conn.Context(), func() { _ = socket.Close() })
 	defer stop()
 	stop = context.AfterFunc(ctx, func() { _ = socket.Close() })

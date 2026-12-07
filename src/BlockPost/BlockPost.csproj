@@ -1,12 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <Import Project="../GoTls.Transport/GoTls.Transport.targets" />
+  <Import Project="../GoTls.Transport/GoTls.Transport.targets" Condition="'$(BlockPostGatewayOnly)' != 'true'" />
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants Condition="'$(BlockPostGatewayOnly)' == 'true'">$(DefineConstants);BLOCKPOST_GATEWAY_ONLY</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(BlockPostGatewayOnly)' == 'true'">
+    <!-- Старый сервер обмена и его наборы ключей не входят в новую поставку шлюза. -->
+    <Compile Remove="Exchange/ExchangeHttpTransport.cs;Exchange/ExchangeProtocol.cs;Exchange/GatewayHttpExchange.cs;Exchange/PeerIntroductionProtocol.cs;Exchange/PullExchangeProtocol.cs;Exchange/PullHttpExchange.cs;Exchange/TunnelFrameCodec.cs;Exchange/TunnelProtocol.cs;Exchange/TunnelPump.cs;Security/ServerExchangeKeyStore.cs;Security/VaultExchangeKeyStore.cs" />
   </ItemGroup>
 </Project>
