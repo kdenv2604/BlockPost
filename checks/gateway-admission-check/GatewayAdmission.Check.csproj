@@ -7,7 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/BlockPost/BlockPost.csproj" />
-    <Compile Include="../../src/BlockPost.Gateway/GatewayState.cs" />
     <Compile Include="../../src/BlockPost.Server/GatewayTrustRegistry.cs" />
     <Compile Include="../../src/BlockPost.Server/GatewayTunnelEndpoint.cs" />
     <Compile Include="../../src/BlockPost.Server/TcpRouteTable.cs" />

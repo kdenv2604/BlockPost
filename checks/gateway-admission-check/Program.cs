@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using BlockPost;
 using BlockPost.Audit;
 using BlockPost.Exchange;
+using BlockPost.Installation;
 using BlockPost.Security;
 
 if (args is not [var sqlite] || !Path.IsPathFullyQualified(sqlite))
@@ -47,8 +48,7 @@ static async Task VerifyAdmissionAsync(string scratch, string sqlite, Cancellati
     }
 
     var keys = new VaultExchangeKeyStore(Path.Combine(scratch, "keys.sqlite"), sqlite, unlockFile, "gateway-admission-test");
-    var state = new GatewayState(scratch, keys);
-    using var provisioning = state.LockProvisioning();
+    var state = new AdmissionFixtureHost(scratch, keys);
     var installationId = state.Gate.PrepareNew();
     using var gatewayKeys = keys.CreateOrLoad();
     var blacklist = BlacklistStore.OpenExternal(Path.Combine(scratch, "exchange.sqlite"), sqlite);
@@ -123,5 +123,35 @@ static async Task VerifyAdmissionAsync(string scratch, string sqlite, Cancellati
             await stop.CancelAsync();
             await handling.WaitAsync(token);
         }
+    }
+}
+
+// Этот тест проверяет неизменённый обработчик отдельного BlockPost.Server.
+// Точки входа нового Gateway проверяются сквозным стендом gateway-quickstart.
+sealed class AdmissionFixtureHost(string scratch, IExchangeKeyStore keys) : ITunnelHost
+{
+    private readonly string _journal = CreateJournalDirectory(scratch);
+
+    public InstallationGate Gate { get; } = new(
+        Directory.CreateDirectory(Path.Combine(scratch, "card")).FullName,
+        Directory.CreateDirectory(Path.Combine(scratch, "data")).FullName);
+
+    public IExchangeKeyStore Keys() => keys;
+
+    public DailyConnectionJournal OpenJournal() => new(_journal, TimeZoneInfo.Utc);
+
+    public void ValidateReadyState(string directory, Guid installationId)
+    {
+        using var storedKeys = keys.Load();
+        _ = OpenJournal();
+    }
+
+    private static string CreateJournalDirectory(string scratch)
+    {
+        string path = Path.Combine(scratch, "journal");
+        return OperatingSystem.IsWindows()
+            ? Directory.CreateDirectory(path).FullName
+            : Directory.CreateDirectory(path,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute).FullName;
     }
 }
