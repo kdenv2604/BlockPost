@@ -204,6 +204,11 @@ class Gateway:
             service.wait(timeout=42)
         except subprocess.TimeoutExpired:
             if os.name != "nt":
+                processes = subprocess.check_output(["ps", "-axww", "-o", "pid=,pgid=,stat=,comm="], text=True)
+                for entry in processes.splitlines():
+                    fields = entry.split()
+                    if len(fields) >= 4 and fields[1] == str(service.pid):
+                        print(f"Gateway process still running: {entry.strip()}", flush=True)
                 # После принудительной остановки тестового дерева не остаётся процесс с занятым портом.
                 os.killpg(service.pid, signal.SIGKILL)
             else:
@@ -212,6 +217,9 @@ class Gateway:
             raise RuntimeError("Gateway не завершился штатно после запроса остановки.")
         finally:
             self.process = None
+        if os.name != "nt" and service.returncode != 0:
+            raise RuntimeError(f"Gateway {self.directory.name} stopped with {service.returncode}: "
+                               f"{self.log.read_text(encoding='utf-8')}")
 
 
 def exact(stream, length):
@@ -239,7 +247,8 @@ def connect(gateway, authority, expected, *, backend_first=None):
             payload = os.urandom(113)
             stream.sendall(payload)
             stream.shutdown(socket.SHUT_WR)
-            assert backend_first.received_after_eof.get(timeout=12) == payload
+            received = backend_first.received_after_eof.get(timeout=12)
+            assert received == payload, (len(received), len(payload))
             return
         # Сервер отправляет данные и после закрытия отправки на стороне клиента.
         payload = os.urandom(48 * 1024)

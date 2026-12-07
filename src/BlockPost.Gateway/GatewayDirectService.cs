@@ -124,8 +124,8 @@ internal static class GatewayDirectService
             {
                 try { if (!process.HasExited) process.Kill(); }
                 catch (InvalidOperationException) when (process.HasExited) { }
-                await process.WaitForExitAsync();
-                process.Dispose();
+                try { await process.WaitForExitAsync().WaitAsync(timeout); }
+                finally { process.Dispose(); }
             }
             try { await Task.WhenAll(loops); }
             catch (Exception error) when (error is OperationCanceledException or SocketException or ObjectDisposedException) { }

@@ -84,6 +84,7 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
         Task transport = Task.CompletedTask;
         try
         {
+            Socket bridgeSocket;
             using (var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified))
             {
                 listener.Bind(new UnixDomainSocketEndPoint(path));
@@ -91,12 +92,13 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
                 process = StartHelper(helper, "auth-inner", server ? "server" : "client", path);
                 await identity.WriteToAsync(process, token);
                 // Сокет доступен только учётной записи службы. Через него идёт шифротекст.
-                bridge = new NetworkStream(await listener.AcceptAsync(token), ownsSocket: true);
+                bridgeSocket = await listener.AcceptAsync(token);
+                bridge = new NetworkStream(bridgeSocket, ownsSocket: true);
             }
 
             var cipher = new GatewayWebSocketStream(carrier);
             Task ciphertextToCarrier = bridge.CopyToAsync(cipher, lifetime.Token);
-            transport = RelayCiphertextAsync(cipher, bridge, ciphertextToCarrier, lifetime);
+            transport = RelayCiphertextAsync(cipher, bridge, bridgeSocket, ciphertextToCarrier, lifetime);
             byte[] peer = await ReadPeerIdentityAsync(process, token);
             if (expectedIdentity is not null &&
                 !string.Equals(expectedIdentity, Convert.ToBase64String(peer), StringComparison.Ordinal))
@@ -129,9 +131,9 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
     }
 
     private static async Task RelayCiphertextAsync(Stream carrier, NetworkStream bridge,
-        Task toCarrier, CancellationTokenSource lifetime)
+        Socket bridgeSocket, Task toCarrier, CancellationTokenSource lifetime)
     {
-        Task toHelper = carrier.CopyToAsync(bridge, lifetime.Token);
+        Task toHelper = ReceiveCiphertextAsync(carrier, bridge, bridgeSocket, lifetime.Token);
         try { await await Task.WhenAny(toHelper, toCarrier); }
         catch
         {
@@ -139,6 +141,20 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
             await bridge.DisposeAsync();
         }
         await Task.WhenAll(toHelper, toCarrier);
+    }
+
+    private static async Task ReceiveCiphertextAsync(Stream carrier, NetworkStream bridge, Socket bridgeSocket,
+        CancellationToken token)
+    {
+        try { await carrier.CopyToAsync(bridge, token); }
+        catch (Exception error) when (error is IOException or WebSocketException or SocketException) { }
+        finally
+        {
+            // Остановка внешней записи не должна уничтожить байты, уже переданные в Unix-сокет.
+            // Внутренний TLS прочитает их и сам отличит подлинный close_notify от обрыва.
+            try { bridgeSocket.Shutdown(SocketShutdown.Send); }
+            catch (Exception error) when (error is SocketException or ObjectDisposedException) { }
+        }
     }
 
     private static async Task<byte[]> ReadPeerIdentityAsync(Stream wire, CancellationToken token)

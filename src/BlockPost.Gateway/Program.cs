@@ -158,7 +158,8 @@ try
         builder.Services.AddWindowsService(options => options.ServiceName = "BlockPostGateway");
     await using var exchange = builder.Build();
     exchange.UseWebSockets();
-    exchange.MapGet("/blockpost/v1/tunnel", tunnel.RunAsync);
+    exchange.MapGet("/blockpost/v1/tunnel", (HttpContext context) =>
+        tunnel.RunAsync(context, exchange.Lifetime.ApplicationStopping));
     await using var control = directions.BuildHost(controlPath);
     await exchange.StartAsync();
     await control.StartAsync();

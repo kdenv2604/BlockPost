@@ -110,7 +110,7 @@ internal sealed class GatewaySecureInbound(
 {
     private readonly SemaphoreSlim _connections = new(maximumConcurrentTunnels, maximumConcurrentTunnels);
 
-    public async Task RunAsync(HttpContext context)
+    public async Task RunAsync(HttpContext context, CancellationToken stopping)
     {
         if (!context.WebSockets.IsWebSocketRequest)
         {
@@ -124,13 +124,17 @@ internal sealed class GatewaySecureInbound(
         }
         try
         {
-            using var admission = enterIncoming(context.RequestAborted);
+            context.RequestAborted.ThrowIfCancellationRequested();
+            using var admission = enterIncoming(stopping);
             if (admission is null)
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
             }
             using var wire = await context.WebSockets.AcceptWebSocketAsync();
+            // После Upgrade удалённый FIN может отменить HTTP-запрос раньше, чем
+            // придут уже прочитанные WebSocket-кадры. Завершение проверяет TLS внутри туннеля,
+            // а отзывать допуск и останавливать сеанс по-прежнему может служба.
             await RunAcceptedAsync(wire, ConnectionSource.ObserveTrustedUnixProxy(context), admission.Token);
         }
         finally { _connections.Release(); }
