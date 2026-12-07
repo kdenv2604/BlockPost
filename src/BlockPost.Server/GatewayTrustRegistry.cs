@@ -21,7 +21,7 @@ internal sealed class GatewayTrustRegistry
     private readonly LearningStore? _learning;
     private readonly Func<string, byte[]>? _validateIdentity;
 
-    private sealed record HybridTrustEntry(string PeerIdentity, string Role, string[] Origins, string? Name,
+    private sealed record PqTrustEntry(string PeerIdentity, string Role, string[] Origins, string? Name,
         string[]? TcpRoutes);
 
     public GatewayTrustRegistry(string path, HttpRouteTable httpRoutes, TcpRouteTable tcpRoutes,
@@ -34,6 +34,9 @@ internal sealed class GatewayTrustRegistry
         _tcpRoutes = tcpRoutes;
         _manual = manual;
         _learning = learning;
+#if BLOCKPOST_GATEWAY_ONLY
+        ArgumentNullException.ThrowIfNull(validateIdentity);
+#endif
         _validateIdentity = validateIdentity;
         ReadEntries();
     }
@@ -97,8 +100,8 @@ internal sealed class GatewayTrustRegistry
             throw new InvalidDataException("Недопустимый размер реестра доверия.");
         var entries = _validateIdentity is null
             ? CompactJose.Deserialize<GatewayTrustEntry[]>(bytes.AsSpan(0, size))
-            : CompactJose.Deserialize<HybridTrustEntry[]>(bytes.AsSpan(0, size)).Select(entry => entry is null
-                ? throw new InvalidDataException("Пустая запись реестра гибридного доверия.")
+            : CompactJose.Deserialize<PqTrustEntry[]>(bytes.AsSpan(0, size)).Select(entry => entry is null
+                ? throw new InvalidDataException("Пустая запись реестра доверия Gateway.")
                 : new GatewayTrustEntry(entry.PeerIdentity, entry.Role, entry.Origins, entry.Name, entry.TcpRoutes));
         var byKey = new Dictionary<string, GatewayTrustEntry>(StringComparer.Ordinal);
         foreach (var entry in entries)
@@ -122,6 +125,9 @@ internal sealed class GatewayTrustRegistry
 
         if (_validateIdentity is not null)
             return _validateIdentity(entry.SigningSpki);
+#if BLOCKPOST_GATEWAY_ONLY
+        throw new InvalidOperationException("Для Gateway требуется проверка постквантового ключа.");
+#else
         if (entry.SigningSpki.Length > 512)
             throw new InvalidDataException("Недопустимый размер открытого ключа в реестре доверия.");
         var publicKey = Convert.FromBase64String(entry.SigningSpki);
@@ -129,5 +135,6 @@ internal sealed class GatewayTrustRegistry
             throw new InvalidDataException("Неканонический открытый ключ в реестре доверия.");
         using ECDsa signingKey = CompactJose.ImportSignatureKey(publicKey);
         return publicKey;
+#endif
     }
 }

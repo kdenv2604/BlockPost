@@ -5,28 +5,29 @@ package main
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"time"
 )
 
 const (
-	innerProtocol         = "blockpost-inner-stream/1"
+	innerProtocol         = "blockpost-inner-stream/2"
 	innerSourceMagic      = "BPI1"
 	innerSourceHeaderSize = len(innerSourceMagic) + 1 + net.IPv6len
 )
 
-var errInvalidInnerCertificate = errors.New("BlockPost transport requires a valid ECDSA P-384 and SHA-384 certificate chain")
-var errInvalidHybridTLS = errors.New("BlockPost transport requires a fresh TLS 1.3 connection using X25519MLKEM768")
+var errInvalidInnerCertificate = errors.New("BlockPost transport requires a valid ML-DSA-87 certificate chain")
+var errInvalidPQTLS = errors.New("BlockPost transport requires a fresh TLS 1.3 connection using MLKEM1024")
 
-func verifyHybridTLS(state tls.ConnectionState) error {
-	if state.Version != tls.VersionTLS13 || state.CurveID != tls.X25519MLKEM768 || state.DidResume {
-		return errInvalidHybridTLS
+func verifyPQTLS(state tls.ConnectionState) error {
+	if state.Version != tls.VersionTLS13 || state.CurveID != tls.MLKEM1024 || state.DidResume {
+		return errInvalidPQTLS
 	}
 	return nil
 }
@@ -37,10 +38,10 @@ func innerClientTLSConfig(name string) *tls.Config {
 	// Идентификацию шлюза выполняет отдельное взаимное TLS-рукопожатие внутри потока.
 	security.InsecureSkipVerify = true
 	security.VerifyConnection = func(state tls.ConnectionState) error {
-		if err := verifyHybridTLS(state); err != nil {
+		if err := verifyPQTLS(state); err != nil {
 			return err
 		}
-		return validateInnerCertificates(state.PeerCertificates, name, time.Now(), nil)
+		return validateConfiguredCarrierCertificates(state.PeerCertificates, name, net.ParseIP(name) != nil)
 	}
 	return security
 }
@@ -54,11 +55,60 @@ func validateInnerCertificateChain(chain [][]byte, now time.Time) error {
 		}
 		certificates = append(certificates, certificate)
 	}
-	return validateInnerCertificates(certificates, "", now, nil)
+	roots, err := configuredCarrierRoots()
+	if err != nil {
+		return err
+	}
+	return validateCarrierCertificates(certificates, "", now, roots, true)
 }
 
-func validateInnerCertificates(certificates []*x509.Certificate, name string, now time.Time, roots *x509.CertPool) error {
-	return validateCarrierCertificates(certificates, name, now, roots, true)
+func validateConfiguredCarrierCertificates(certificates []*x509.Certificate, name string, allowUntrustedSelfSigned bool) error {
+	roots, err := configuredCarrierRoots()
+	if err != nil {
+		return err
+	}
+	return validateCarrierCertificates(certificates, name, time.Now(), roots, allowUntrustedSelfSigned && roots == nil)
+}
+
+func configuredCarrierRoots() (*x509.CertPool, error) {
+	const maxBundle = 256 * 1024
+	path := os.Getenv("BLOCKPOST_PQ_CA_FILE")
+	if path == "" {
+		return nil, nil
+	}
+	if !filepath.IsAbs(path) {
+		return nil, errInvalidInnerCertificate
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errInvalidInnerCertificate
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxBundle+1))
+	if err != nil || len(data) > maxBundle {
+		return nil, errInvalidInnerCertificate
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return nil, errInvalidInnerCertificate
+	}
+	roots := x509.NewCertPool()
+	for len(data) != 0 {
+		if !bytes.HasPrefix(data, []byte("-----BEGIN CERTIFICATE-----")) {
+			return nil, errInvalidInnerCertificate
+		}
+		block, rest := pem.Decode(data)
+		if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			return nil, errInvalidInnerCertificate
+		}
+		certificate, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !isPQCertificate(certificate) {
+			return nil, errInvalidInnerCertificate
+		}
+		roots.AddCert(certificate)
+		data = bytes.TrimSpace(rest)
+	}
+	return roots, nil
 }
 
 func validateCarrierCertificates(certificates []*x509.Certificate, name string, now time.Time, roots *x509.CertPool,
@@ -67,7 +117,7 @@ func validateCarrierCertificates(certificates []*x509.Certificate, name string, 
 		return errInvalidInnerCertificate
 	}
 	for _, certificate := range certificates {
-		if !isCarrierCertificate(certificate) {
+		if !isPQCertificate(certificate) {
 			return errInvalidInnerCertificate
 		}
 	}
@@ -102,7 +152,7 @@ func validateCarrierCertificates(certificates []*x509.Certificate, name string, 
 	for _, path := range verified {
 		valid := true
 		for _, certificate := range path {
-			if !isCarrierCertificate(certificate) {
+			if !isPQCertificate(certificate) {
 				valid = false
 				break
 			}
@@ -114,12 +164,8 @@ func validateCarrierCertificates(certificates []*x509.Certificate, name string, 
 	return errInvalidInnerCertificate
 }
 
-func isCarrierCertificate(certificate *x509.Certificate) bool {
-	if certificate == nil || certificate.SignatureAlgorithm != x509.ECDSAWithSHA384 {
-		return false
-	}
-	key, ok := certificate.PublicKey.(*ecdsa.PublicKey)
-	return ok && key.Curve == elliptic.P384()
+func isPQCertificate(certificate *x509.Certificate) bool {
+	return certificate != nil && certificate.SignatureAlgorithm == x509.MLDSA87 && isPQPublicKey(certificate.PublicKey)
 }
 
 func innerSourceHeader(address net.Addr) ([innerSourceHeaderSize]byte, bool) {

@@ -4,10 +4,11 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using BlockPost.Security;
 using HelperStream = GatewayOutboundTransport.QuicPipeStream;
 
-internal sealed class GatewayHybridChannel : IAsyncDisposable
+internal sealed class GatewayPqChannel : IAsyncDisposable
 {
     private readonly HelperStream _helper;
     private readonly CancellationTokenSource _lifetime;
@@ -17,7 +18,7 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
     private readonly string _socketPath;
     private readonly WebSocket _carrier;
 
-    private GatewayHybridChannel(HelperStream helper, CancellationTokenSource lifetime,
+    private GatewayPqChannel(HelperStream helper, CancellationTokenSource lifetime,
         NetworkStream bridge, Task tunnel, Task ciphertextToCarrier, string socketPath, WebSocket carrier, byte[] identity)
     {
         _helper = helper;
@@ -64,17 +65,36 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
         return Path.Combine(AppContext.BaseDirectory, "quic", platform + "-" + architecture, "BlockPost.Quic");
     }
 
-    public static async Task<string> ReadPublicIdentityAsync(string helper, GatewayHybridIdentity identity,
+    public static async Task<byte[]> GeneratePrivateKeyAsync(string helper, CancellationToken token)
+    {
+        using var wire = StartHelper(helper, "identity-generate");
+        await wire.CloseWriteAsync();
+        byte[] key = await ReadFrameAsync(wire, GatewayPqIdentity.MaximumKeySize, token);
+        try
+        {
+            await wire.WaitForSuccessfulExitAsync(token);
+            return key;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(key);
+            throw;
+        }
+    }
+
+    public static async Task<string> ReadPublicIdentityAsync(string helper, GatewayPqIdentity identity,
         CancellationToken token)
     {
         using var wire = StartHelper(helper, "identity-public");
         await identity.WriteToAsync(wire, token);
         await wire.CloseWriteAsync();
-        return Convert.ToBase64String(await ReadPeerIdentityAsync(wire, token));
+        byte[] key = await ReadPeerIdentityAsync(wire, token);
+        await wire.WaitForSuccessfulExitAsync(token);
+        return Convert.ToBase64String(key);
     }
 
-    public static async Task<GatewayHybridChannel> AuthenticateAsync(WebSocket carrier, string helper,
-        string exchangeSocket, GatewayHybridIdentity identity, string? expectedIdentity, bool server,
+    public static async Task<GatewayPqChannel> AuthenticateAsync(WebSocket carrier, string helper,
+        string exchangeSocket, GatewayPqIdentity identity, string? expectedIdentity, bool server,
         CancellationToken token)
     {
         string path = GatewayDirectService.CreateBridgePath(exchangeSocket);
@@ -102,8 +122,8 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
             byte[] peer = await ReadPeerIdentityAsync(process, token);
             if (expectedIdentity is not null &&
                 !string.Equals(expectedIdentity, Convert.ToBase64String(peer), StringComparison.Ordinal))
-                throw new AuthenticationException("Пара ключей шлюза не совпала с закреплённой.");
-            return new GatewayHybridChannel(process, lifetime, bridge, transport, ciphertextToCarrier, path, carrier, peer);
+                throw new AuthenticationException("Ключ шлюза не совпал с закреплённым.");
+            return new GatewayPqChannel(process, lifetime, bridge, transport, ciphertextToCarrier, path, carrier, peer);
         }
         catch
         {
@@ -159,20 +179,36 @@ internal sealed class GatewayHybridChannel : IAsyncDisposable
 
     private static async Task<byte[]> ReadPeerIdentityAsync(Stream wire, CancellationToken token)
     {
+        byte[] identity = await ReadFrameAsync(wire, GatewayPeerIdentity.MaximumSize, token);
+        GatewayPeerIdentity.Validate(identity);
+        return identity;
+    }
+
+    private static async Task<byte[]> ReadFrameAsync(Stream wire, int maximumSize, CancellationToken token)
+    {
         var header = new byte[3];
         // На Windows завершение чтения анонимного канала при отмене зависит от дочернего процесса.
         // Исключение из WaitAsync немедленно запускает закрытие процесса и его каналов.
         await wire.ReadExactlyAsync(header.AsMemory(0, 1), token).AsTask().WaitAsync(token);
         if (header[0] != 0)
-            throw new AuthenticationException("Шлюзы не подтвердили гибридный TLS и оба ключа.");
+            throw new AuthenticationException("Помощник не завершил операцию с постквантовым ключом.");
         await wire.ReadExactlyAsync(header.AsMemory(1), token).AsTask().WaitAsync(token);
         int size = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(1));
-        if (size == 0 || size > GatewayPeerIdentity.MaximumSize)
-            throw new AuthenticationException("Помощник вернул недопустимый размер пары ключей.");
-        var identity = new byte[size];
-        await wire.ReadExactlyAsync(identity, token).AsTask().WaitAsync(token);
-        GatewayPeerIdentity.Validate(identity);
-        return identity;
+        if (size == 0 || size > maximumSize)
+            throw new AuthenticationException("Помощник вернул недопустимый размер ключа.");
+        var key = new byte[size];
+        try
+        {
+            await wire.ReadExactlyAsync(key, token).AsTask().WaitAsync(token);
+            return key;
+        }
+        catch
+        {
+            // Сначала закрываем stdin/stdout помощника, чтобы прерванное чтение уже не писало в буфер.
+            wire.Dispose();
+            CryptographicOperations.ZeroMemory(key);
+            throw;
+        }
     }
 
     private static async ValueTask CloseAsync(HelperStream? helper, CancellationTokenSource lifetime,

@@ -6,8 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -16,36 +15,20 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"net"
 	"time"
-
-	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
 const (
-	pqInnerALPN      = "blockpost-inner/2"
+	pqInnerALPN      = "blockpost-inner/3"
 	pqCertificateDNS = "blockpost-gateway.invalid"
-	pqIdentityMagic  = "BPI2"
-	pqProofMagic     = "BPP2"
-	pqProofDomain    = "BlockPost peer authentication v2"
-	pqExporterLabel  = "EXPORTER-Channel-Binding"
-	pqExporterSize   = 32
+	pqIdentityMagic  = "BPI3"
 	pqMaxPrivateDER  = 512
-	pqClientRole     = byte(1)
-	pqServerRole     = byte(2)
-	pqProofHeader    = len(pqProofMagic) + 1
-	pqProofSize      = pqProofHeader + mldsa65.PublicKeySize + mldsa65.SignatureSize
 )
 
-var errPQIdentity = errors.New("BlockPost hybrid identity rejected")
+var errPQIdentity = errors.New("BlockPost ML-DSA-87 identity rejected")
 
-type pqIdentity struct {
-	signing       *ecdsa.PrivateKey
-	signingSPKI   []byte
-	quantumSign   *mldsa65.PrivateKey
-	quantumPublic []byte
-}
-
-func readPQIdentity(input io.Reader) (*pqIdentity, error) {
+func readPQIdentity(input io.Reader) (*mldsa.PrivateKey, error) {
 	var header [2]byte
 	if _, err := io.ReadFull(input, header[:]); err != nil {
 		return nil, err
@@ -56,102 +39,109 @@ func readPQIdentity(input io.Reader) (*pqIdentity, error) {
 	}
 	der := make([]byte, size)
 	defer clear(der)
-	var seed [mldsa65.SeedSize]byte
-	defer clear(seed[:])
 	if _, err := io.ReadFull(input, der); err != nil {
-		return nil, err
-	}
-	if _, err := io.ReadFull(input, seed[:]); err != nil {
 		return nil, err
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(der)
 	if err != nil {
 		return nil, errPQIdentity
 	}
-	key, ok := parsed.(*ecdsa.PrivateKey)
-	if !ok || key.Curve != elliptic.P384() {
+	key, ok := parsed.(*mldsa.PrivateKey)
+	if !ok || !isPQPublicKey(key.PublicKey()) {
 		return nil, errPQIdentity
 	}
-	return newPQIdentity(key, &seed)
+	canonical, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, errPQIdentity
+	}
+	defer clear(canonical)
+	if !bytes.Equal(der, canonical) {
+		return nil, errPQIdentity
+	}
+	return key, nil
 }
 
-func newPQIdentity(key *ecdsa.PrivateKey, seed *[mldsa65.SeedSize]byte) (*pqIdentity, error) {
-	if key == nil || key.Curve != elliptic.P384() || seed == nil {
+func isPQPublicKey(public any) bool {
+	key, ok := public.(*mldsa.PublicKey)
+	return ok && key != nil && key.Parameters().PublicKeySize() == mldsa.MLDSA87PublicKeySize
+}
+
+func encodePQIdentity(public *mldsa.PublicKey) ([]byte, error) {
+	if !isPQPublicKey(public) {
 		return nil, errPQIdentity
 	}
-	spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	spki, err := x509.MarshalPKIXPublicKey(public)
 	if err != nil {
 		return nil, err
 	}
-	public, private := mldsa65.NewKeyFromSeed(seed)
-	return &pqIdentity{key, spki, private, public.Bytes()}, nil
+	return append([]byte(pqIdentityMagic), spki...), nil
 }
 
-func encodePQIdentity(signingSPKI, quantumPublic []byte) []byte {
-	out := make([]byte, 0, len(pqIdentityMagic)+2+len(signingSPKI)+len(quantumPublic))
-	out = append(out, pqIdentityMagic...)
-	out = binary.BigEndian.AppendUint16(out, uint16(len(signingSPKI)))
-	out = append(out, signingSPKI...)
-	return append(out, quantumPublic...)
-}
-
-func (i *pqIdentity) publicBytes() []byte {
-	return encodePQIdentity(i.signingSPKI, i.quantumPublic)
-}
-
-func (i *pqIdentity) tlsConfig(server bool) (*tls.Config, error) {
-	now := time.Now()
+func selfSignedPQCertificate(name string, key *mldsa.PrivateKey, roles []x509.ExtKeyUsage) (tls.Certificate, error) {
 	var serial [16]byte
 	if _, err := rand.Read(serial[:]); err != nil {
-		return nil, err
+		return tls.Certificate{}, err
 	}
 	serial[0] |= 1
+	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber:          new(big.Int).SetBytes(serial[:]),
-		Subject:               pkix.Name{CommonName: pqCertificateDNS},
+		Subject:               pkix.Name{CommonName: name},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(24 * time.Hour),
-		DNSNames:              []string{pqCertificateDNS},
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		SignatureAlgorithm:    x509.ECDSAWithSHA384,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           roles,
+		SignatureAlgorithm:    x509.MLDSA87,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &i.signing.PublicKey, i.signing)
+	if ip := net.ParseIP(name); ip != nil {
+		template.IPAddresses = []net.IP{ip}
+	} else {
+		template.DNSNames = []string{name}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.Certificate{
+		Certificate: [][]byte{der}, PrivateKey: key,
+		SupportedSignatureAlgorithms: []tls.SignatureScheme{tls.MLDSA87},
+	}, nil
+}
+
+func pqIdentityTLSConfig(key *mldsa.PrivateKey, server bool) (*tls.Config, error) {
+	cert, err := selfSignedPQCertificate(pqCertificateDNS, key,
+		[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth})
 	if err != nil {
 		return nil, err
 	}
-	config := &tls.Config{
-		MinVersion:             tls.VersionTLS13,
-		MaxVersion:             tls.VersionTLS13,
-		NextProtos:             []string{pqInnerALPN},
-		CurvePreferences:       []tls.CurveID{tls.X25519MLKEM768},
-		SessionTicketsDisabled: true,
-		Certificates:           []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: i.signing}},
-		VerifyConnection: func(state tls.ConnectionState) error {
-			_, err := verifyPQCertificate(state.PeerCertificates, server)
+	config := tlsConfig()
+	config.NextProtos = []string{pqInnerALPN}
+	config.Certificates = []tls.Certificate{cert}
+	config.VerifyConnection = func(state tls.ConnectionState) error {
+		if err := verifyPQTLS(state); err != nil {
 			return err
-		},
+		}
+		_, err := verifyPQCertificate(state.PeerCertificates, server)
+		return err
 	}
 	if server {
 		// Внутренний сертификат самоподписанный. Проверку выполняет VerifyConnection,
-		// а рукопожатие TLS проверяет подпись CertificateVerify.
+		// а владение ключом обе стороны подтверждают подписью CertificateVerify.
 		config.ClientAuth = tls.RequireAnyClientCert
 	} else {
 		config.ServerName = pqCertificateDNS
-		config.InsecureSkipVerify = true // VerifyConnection проверяет сертификат, допуск требует обе подписи.
+		config.InsecureSkipVerify = true // VerifyConnection проверяет сертификат, Gateway проверяет закреплённый ключ.
 	}
 	return config, nil
 }
 
-func verifyPQCertificate(chain []*x509.Certificate, server bool) ([]byte, error) {
-	if len(chain) != 1 {
+func verifyPQCertificate(chain []*x509.Certificate, server bool) (*mldsa.PublicKey, error) {
+	if len(chain) != 1 || !isPQCertificate(chain[0]) {
 		return nil, errPQIdentity
 	}
 	cert := chain[0]
-	key, ok := cert.PublicKey.(*ecdsa.PublicKey)
-	if !ok || key.Curve != elliptic.P384() || cert.IsCA || !cert.BasicConstraintsValid ||
-		cert.KeyUsage != x509.KeyUsageDigitalSignature || cert.SignatureAlgorithm != x509.ECDSAWithSHA384 ||
+	if cert.IsCA || !cert.BasicConstraintsValid || cert.KeyUsage != x509.KeyUsageDigitalSignature ||
 		!bytes.Equal(cert.RawIssuer, cert.RawSubject) ||
 		cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) != nil {
 		return nil, errPQIdentity
@@ -167,110 +157,25 @@ func verifyPQCertificate(chain []*x509.Certificate, server bool) ([]byte, error)
 	}); err != nil {
 		return nil, errPQIdentity
 	}
-	return x509.MarshalPKIXPublicKey(key)
+	return cert.PublicKey.(*mldsa.PublicKey), nil
 }
 
-func pqAuthenticate(ctx context.Context, conn *tls.Conn, identity *pqIdentity, server bool) ([]byte, error) {
-	// После рукопожатия подпись ML-DSA остаётся ограничена тем же дедлайном.
-	// Отмена должна прерывать и чтение, и запись даже без дедлайна у вызывающего.
-	cancelled := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		_ = conn.SetDeadline(time.Now())
-		close(cancelled)
-	})
-	defer func() {
-		if !stop() {
-			<-cancelled
-		}
-		_ = conn.SetDeadline(time.Time{})
-	}()
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := conn.SetDeadline(deadline); err != nil {
-			return nil, err
-		}
-	}
+func pqAuthenticate(ctx context.Context, conn *tls.Conn, server bool) ([]byte, error) {
 	if err := conn.HandshakeContext(ctx); err != nil {
 		return nil, err
 	}
 	state := conn.ConnectionState()
-	if state.DidResume || state.Version != tls.VersionTLS13 ||
-		state.CurveID != tls.X25519MLKEM768 || state.NegotiatedProtocol != pqInnerALPN {
+	if err := verifyPQTLS(state); err != nil {
+		return nil, err
+	}
+	if !state.HandshakeComplete || state.NegotiatedProtocol != pqInnerALPN {
 		return nil, errPQIdentity
 	}
-	peerSPKI, err := verifyPQCertificate(state.PeerCertificates, server)
+	peer, err := verifyPQCertificate(state.PeerCertificates, server)
 	if err != nil {
 		return nil, err
 	}
-	binding, err := state.ExportKeyingMaterial(pqExporterLabel, nil, pqExporterSize)
-	if err != nil {
-		return nil, err
-	}
-
-	var quantumPublic []byte
-	if server {
-		quantumPublic, err = readPQProof(conn, pqClientRole, binding, peerSPKI, identity.signingSPKI)
-		if err == nil {
-			err = writePQProof(conn, identity, pqServerRole, binding, peerSPKI)
-		}
-	} else {
-		err = writePQProof(conn, identity, pqClientRole, binding, peerSPKI)
-		if err == nil {
-			quantumPublic, err = readPQProof(conn, pqServerRole, binding, peerSPKI, identity.signingSPKI)
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return encodePQIdentity(peerSPKI, quantumPublic), nil
-}
-
-func pqProofMessage(role byte, binding, senderSPKI, receiverSPKI, quantumPublic []byte) []byte {
-	// Привязка RFC 9266 относится к этому сеансу. Роль и оба SPKI
-	// запрещают отражение и выдачу подписи за удостоверение другого узла.
-	out := make([]byte, 0, 1+len(binding)+4+len(senderSPKI)+len(receiverSPKI)+len(quantumPublic))
-	out = append(out, role)
-	out = append(out, binding...)
-	out = binary.BigEndian.AppendUint16(out, uint16(len(senderSPKI)))
-	out = append(out, senderSPKI...)
-	out = binary.BigEndian.AppendUint16(out, uint16(len(receiverSPKI)))
-	out = append(out, receiverSPKI...)
-	return append(out, quantumPublic...)
-}
-
-func writePQProof(output io.Writer, identity *pqIdentity, role byte, binding, receiverSPKI []byte) error {
-	var frame [pqProofSize]byte
-	copy(frame[:], pqProofMagic)
-	frame[len(pqProofMagic)] = role
-	copy(frame[pqProofHeader:], identity.quantumPublic)
-	message := pqProofMessage(role, binding, identity.signingSPKI, receiverSPKI, identity.quantumPublic)
-	if err := mldsa65.SignTo(identity.quantumSign, message, []byte(pqProofDomain), true,
-		frame[pqProofHeader+mldsa65.PublicKeySize:]); err != nil {
-		return err
-	}
-	return writePQFrame(output, frame[:])
-}
-
-func readPQProof(input io.Reader, role byte, binding, senderSPKI, receiverSPKI []byte) ([]byte, error) {
-	var frame [pqProofSize]byte
-	if _, err := io.ReadFull(input, frame[:]); err != nil {
-		return nil, err
-	}
-	if string(frame[:len(pqProofMagic)]) != pqProofMagic || frame[len(pqProofMagic)] != role {
-		return nil, errPQIdentity
-	}
-	publicBytes := frame[pqProofHeader : pqProofHeader+mldsa65.PublicKeySize]
-	var public mldsa65.PublicKey
-	if err := public.UnmarshalBinary(publicBytes); err != nil {
-		return nil, errPQIdentity
-	}
-	message := pqProofMessage(role, binding, senderSPKI, receiverSPKI, publicBytes)
-	if !mldsa65.Verify(&public, message, []byte(pqProofDomain), frame[pqProofHeader+mldsa65.PublicKeySize:]) {
-		return nil, errPQIdentity
-	}
-	return publicBytes, nil
+	return encodePQIdentity(peer)
 }
 
 func writePQFrame(output io.Writer, frame []byte) error {

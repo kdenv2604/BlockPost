@@ -13,6 +13,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+GO_VERSION = b"go1.27.4"
+GO_BUILD_INFO = b"\xff Go buildinf:"
 TARGETS = {
     "linux-x64": ("linux-amd64", 0x3E, 2, 0),
     "linux-arm64": ("linux-arm64", 0xB7, 2, 0),
@@ -49,6 +51,11 @@ def pe_machine(data):
 
 
 def verify_helper(target, data):
+    position = data.find(GO_BUILD_INFO)
+    if position < 0 or data[position + 32:position + 33 + len(GO_VERSION)] != bytes((len(GO_VERSION),)) + GO_VERSION:
+        raise ValueError(f"Transport helper must be built with {GO_VERSION.decode()}: {target}")
+    if b"github.com/cloudflare/circl" in data:
+        raise ValueError(f"Unexpected legacy cryptography dependency in transport helper: {target}")
     _, machine, bits, osabi = TARGETS[target]
     if bits is None:
         if pe_machine(data) != machine:
@@ -88,8 +95,12 @@ def common_files():
     paths.extend((ROOT / "licenses").rglob("*"))
     paths.extend((ROOT / "deploy/gateway").rglob("*"))
     for path in paths:
-        if path.is_file() and "nginx" not in path.relative_to(ROOT).parts:
-            files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+        relative = path.relative_to(ROOT)
+        if (path.is_file() and "nginx" not in relative.parts and relative.name != "CIRCL-LICENSE.txt"
+                and relative.parts[:3] != ("licenses", "Go", "1.26.4")):
+            files[relative.as_posix()] = path.read_bytes()
+    if "licenses/Go/1.27.4/stdlib/LICENSE" not in files:
+        raise ValueError("Missing license for the Go 1.27.4 standard library")
     return files
 
 
@@ -118,24 +129,27 @@ def write(path, files):
         raise ValueError(f"Archive verification failed: {path.name}")
 
 
-def package(version, build, output):
-    output.mkdir()
-    apps = {
-        None: application_files(build / "unix-app"),
-        "windows-x64": application_files(build / "win-x64-app"),
-        "windows-arm64": application_files(build / "win-arm64-app"),
-    }
-    for windows, files in apps.items():
-        check_application_files(files, version, windows)
+def package(version, build, output, platform=None):
+    archives = {suffix: targets for suffix, targets in ARCHIVES.items() if platform is None or targets == (platform,)}
+    apps = {}
     helpers = {}
-    for target, (filename, _, _, _) in TARGETS.items():
+    for suffix, targets in archives.items():
+        windows = targets[0] if suffix.endswith(".zip") else None
+        if windows not in apps:
+            app_directory = "unix-app" if windows is None else windows.replace("windows-", "win-") + "-app"
+            files = application_files(build / app_directory)
+            check_application_files(files, version, windows)
+            apps[windows] = files
+    for target in sorted({target for targets in archives.values() for target in targets}):
+        filename = TARGETS[target][0]
         data = (build / "quic" / filename).read_bytes()
         verify_helper(target, data)
         helpers[target] = data
 
     receipt = []
     static = common_files()
-    for suffix, targets in ARCHIVES.items():
+    output.mkdir()
+    for suffix, targets in archives.items():
         windows = targets[0] if suffix.endswith(".zip") else None
         files = static | apps[windows]
         for target in targets:
@@ -165,7 +179,8 @@ if __name__ == "__main__":
     parser.add_argument("version")
     parser.add_argument("build", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--platform", choices=sorted(targets[0] for targets in ARCHIVES.values() if len(targets) == 1))
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
         parser.error("Expected a numeric release version")
-    package(args.version, args.build.resolve(strict=True), args.output)
+    package(args.version, args.build.resolve(strict=True), args.output, args.platform)

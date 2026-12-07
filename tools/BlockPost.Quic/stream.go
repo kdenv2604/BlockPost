@@ -80,10 +80,10 @@ func dialCarrierStream(ctx context.Context, address, name, protocol string, inpu
 	// сохраняется проверка цепочки УЦ. Доверие к соседу подтверждает внутренний TLS.
 	security.InsecureSkipVerify = true
 	security.VerifyConnection = func(state tls.ConnectionState) error {
-		if err := verifyHybridTLS(state); err != nil {
+		if err := verifyPQTLS(state); err != nil {
 			return err
 		}
-		return validateCarrierCertificates(state.PeerCertificates, name, time.Now(), nil, net.ParseIP(name) != nil)
+		return validateConfiguredCarrierCertificates(state.PeerCertificates, name, net.ParseIP(name) != nil)
 	}
 	observed := &carrierHandshakeConn{Conn: raw}
 	conn := tls.Client(observed, security)
@@ -164,7 +164,7 @@ func serveCarrierStream(ctx context.Context, command, address, bridge, certFile,
 	if err := validateInnerCertificateChain(certificate.Certificate, time.Now()); err != nil {
 		return err
 	}
-	certificate.SupportedSignatureAlgorithms = []tls.SignatureScheme{tls.ECDSAWithP384AndSHA384}
+	certificate.SupportedSignatureAlgorithms = []tls.SignatureScheme{tls.MLDSA87}
 	security := tlsConfig()
 	security.Certificates = []tls.Certificate{certificate}
 	listener, err := net.Listen("tcp", address)

@@ -9,9 +9,13 @@ internal static class BlacklistKeys
     public const int MaximumImportLines = 4096;
 
     private const string FingerprintPrefix = "SHA256:";
+#if BLOCKPOST_GATEWAY_ONLY
+    private const string InvalidKey = "Ожидается отпечаток SHA256 из 64 шестнадцатеричных цифр.";
+#else
     private const string P256Oid = "1.2.840.10045.3.1.7";
     private const int MaximumBase64Characters = 512;
     private const string InvalidKey = "Ожидается отпечаток SHA256 из 64 шестнадцатеричных цифр или открытый ключ P-256 в формате DER SPKI Base64.";
+#endif
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     public static string Normalize(string value)
@@ -24,6 +28,9 @@ internal static class BlacklistKeys
         if (hex.Length == 64 && hex.All(Uri.IsHexDigit))
             return FingerprintPrefix + hex.ToUpperInvariant();
 
+#if BLOCKPOST_GATEWAY_ONLY
+        throw new FormatException(InvalidKey);
+#else
         if (value.Length is 0 or > MaximumBase64Characters)
             throw new FormatException(InvalidKey);
 
@@ -52,6 +59,7 @@ internal static class BlacklistKeys
         {
             throw new FormatException(InvalidKey, error);
         }
+#endif
     }
 
     internal static string FromVerifiedSpki(ReadOnlySpan<byte> spki) =>

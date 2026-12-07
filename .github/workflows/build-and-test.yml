@@ -23,11 +23,9 @@ jobs:
           dotnet-version: '10.0.403'
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.26.4'
+          go-version: '1.27.4'
           cache: false
-      - name: Build .NET solution
-        run: dotnet build BlockPost.slnx --configuration Release
-      - name: Check Gateway admission and encrypted duplex transfer
+      - name: Check standalone Server admission and encrypted duplex transfer
         run: |
           sqlite=$(ldconfig -p | awk '$1 == "libsqlite3.so.0" { path = $NF } END { print path }')
           test -n "$sqlite"
@@ -49,7 +47,7 @@ jobs:
           python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic"
           python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --wss
           python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --quic
-      - name: Test Windows TLS helper
+      - name: Test standalone Server Windows TLS helper
         working-directory: tools/RuSar.GoTls
         run: go test main.go main_test.go
       - name: Check SSH cutover and rollback

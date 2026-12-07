@@ -1,4 +1,4 @@
-FROM golang:1.26.4-bookworm AS transport
+FROM golang:1.27.4-bookworm AS transport
 WORKDIR /src
 COPY tools/BlockPost.Quic/ ./
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /BlockPost.Quic .
@@ -12,7 +12,7 @@ RUN dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release --n
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl libsqlite3-0 openssl python3 \
+    && apt-get install -y --no-install-recommends curl libsqlite3-0 python3 \
     && rm -rf /var/lib/apt/lists/* \
     && sqlite_library="$(ldconfig -p | awk '$1 == "libsqlite3.so.0" {print $NF; exit}')" \
     && test -f "$sqlite_library" \

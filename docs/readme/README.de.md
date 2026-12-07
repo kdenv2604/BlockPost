@@ -4,13 +4,13 @@ Postquanten-Schutz
 
 [Alle Sprachen](../../README.md)
 
-BlockPost verbindet vertrauenswürdige Systeme über verschlüsselte Tunnel. BlockPost Gateway verwendet dasselbe signierte TCP-Tunnelprofil für QUIC, WSS und TLS/TCP. Der optionale lokale CONNECT-Proxy akzeptiert nur konfigurierte Host-Port-Paare und probiert die aktivierten Transporte in der Reihenfolge **QUIC → WSS → TLS/TCP**. Jeder angenommene Tunnel führt zum freigegebenen lokalen TCP-Dienst. Nach erfolgreichem Hybrid-TLS erhalten Browseranfragen ohne WebSocket-Upgrade die Seite **BlockPost · 403 Forbidden** im hellen oder dunklen Design, passend zu den Browsereinstellungen.
+BlockPost verbindet vertrauenswürdige Systeme über verschlüsselte Tunnel. BlockPost Gateway verwendet dasselbe signierte TCP-Tunnelprofil für QUIC, WSS und TLS/TCP. Der optionale lokale CONNECT-Proxy akzeptiert nur konfigurierte Host-Port-Paare und probiert die aktivierten Transporte in der Reihenfolge **QUIC → WSS → TLS/TCP**. Jeder angenommene Tunnel führt zum freigegebenen lokalen TCP-Dienst. Browser, die ML-KEM-1024 und ML-DSA-87 in TLS unterstützen und dem Zertifikat vertrauen, erhalten bei Anfragen ohne WebSocket-Upgrade die Seite **BlockPost · 403 Forbidden**.
 
 ## Installation
 
-**BlockPost Gateway** enthält systemd-Vorlagen für Linux und benötigt ASP.NET Core Runtime 10 sowie SQLite ab 3.37 mit Mutex-Unterstützung. [Gateway 1.3.0 und SHA‑256 herunterladen](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
+**BlockPost Gateway** enthält systemd-Vorlagen für Linux und benötigt ASP.NET Core Runtime 10 sowie SQLite ab 3.37 mit Mutex-Unterstützung. [Gateway-Versionen und SHA‑256 herunterladen](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
 
-Das native Hilfsprogramm übernimmt alle drei Transporte und den inneren Kanal unter Windows x64 und ARM64, Linux x64 und ARM64 sowie FreeBSD i386, x64 und ARM64. Für BlockPost Server gibt es eine eigene Anleitung zur Einrichtung aus dem Quellcode. [Gateway-Installation](../DEPLOY.md) · [Server-Einrichtung](../SERVER.md)
+Das native Hilfsprogramm übernimmt alle drei Transporte und den inneren Kanal unter Windows x64 und ARM64, Linux x64 und ARM64 sowie FreeBSD i386, x64 und ARM64. [Gateway-Installation](../DEPLOY.md)
 
 Synchronisieren Sie die Uhren auf beiden Systemen per NTP, damit der Gateway die Gültigkeitsdauer der Zertifikate prüfen kann.
 
@@ -18,7 +18,9 @@ Der Gateway verschlüsselt private Schlüssel mit AES-256-GCM, bevor er sie in S
 
 ## Lernmodus für Gateways
 
-Gateway 1.3.0 verlangt TLS 1.3 mit X25519MLKEM768 bei QUIC, WSS, direktem TCP und im inneren Kanal. ECDSA P‑384/SHA‑384 und ML‑DSA‑65 weisen den Besitz beider Schlüssel nach. Der ML‑DSA-Nachweis ist an den TLS-Exporter der Sitzung gebunden. Ein SHA‑256-Fingerabdruck umfasst die gesamte öffentliche `BPI2`-Identität. RSA, P‑256, Sitzungswiederaufnahme und 0‑RTT sind deaktiviert. Führen Sie beim Umstieg `init hybrid` aus und registrieren Sie die Gateways erneut.
+Gateway 1.4.0 verlangt TLS 1.3 mit ML-KEM-1024 und ML-DSA-87 für QUIC, WSS, direktes TCP und den inneren Kanal. Die Gateways authentisieren sich gegenseitig mit ML-DSA-87-Zertifikaten. Der SHA‑256-Fingerabdruck umfasst die vollständige `BPI3`-Identität mit dem öffentlichen Schlüssel im DER-SPKI-Format. Sitzungswiederaufnahme und 0‑RTT sind deaktiviert. Erneuern Sie beim Umstieg die Transportzertifikate, führen Sie `init pq` aus und registrieren Sie die Gateways erneut.
+
+Bibliotheken von Drittanbietern können klassische asymmetrische Algorithmen unterstützen. Der Tunnel im ausgelieferten BlockPost verwendet ausschließlich ML-KEM-1024 für den Schlüsselaustausch und ML-DSA-87 für Signaturen.
 
 Öffnen Sie auf beiden Gateways mit `gateway learning enable 2m` das Lernfenster und verwenden Sie eine vorhandene Route. Schließen Sie das Fenster mit `gateway learning disable`. Tauschen Sie die Ausgabe von `gateway learning fingerprints` über einen vertrauenswürdigen Kanal aus und vergleichen Sie sie mit `gateway learning compare peer.json`. Beide Enden müssen das neue Protokoll verwenden.
 
@@ -26,7 +28,7 @@ Gateway 1.3.0 verlangt TLS 1.3 mit X25519MLKEM768 bei QUIC, WSS, direktem TCP un
 
 ## Aus dem Quellcode bauen
 
-Erstellen Sie den Gateway mit dem .NET 10 SDK und `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Das Hilfsprogramm wird mit Go 1.26.4 erstellt. [Gateway-Installation](../DEPLOY.md)
+Erstellen Sie den Gateway mit dem .NET 10 SDK und `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Das Hilfsprogramm wird mit Go 1.27.4 erstellt. [Gateway-Installation](../DEPLOY.md)
 
 ## Lizenz
 

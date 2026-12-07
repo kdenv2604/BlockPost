@@ -4,13 +4,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants>$(DefineConstants);BLOCKPOST_GATEWAY_ONLY</DefineConstants>
     <Product>BlockPost Gateway Post-Quantum</Product>
     <ApplicationIcon>BlockPost.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <None Update="BlockPost.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.14" />
-    <ProjectReference Include="../BlockPost/BlockPost.csproj" />
+    <ProjectReference Include="../BlockPost/BlockPost.csproj" AdditionalProperties="BlockPostGatewayOnly=true" />
     <Compile Include="../BlockPost.Server/GatewayExchangeSettings.cs" Link="Shared/GatewayExchangeSettings.cs" />
     <Compile Include="../BlockPost.Server/GatewayTrustRegistry.cs" Link="Shared/GatewayTrustRegistry.cs" />
     <Compile Include="../BlockPost.Server/LocalRelaySettings.cs" Link="Shared/LocalRelaySettings.cs" />

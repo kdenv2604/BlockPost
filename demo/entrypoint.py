@@ -15,6 +15,7 @@ STATE = Path("/state")
 OWN_KEYS = Path("/keys/own/peer.json")
 PEER_KEYS = Path("/keys/peer/peer.json")
 GATEWAY = ["dotnet", "/app/BlockPost.Gateway.dll"]
+HELPER = "/app/BlockPost.Quic"
 ROUTE = "demo-service"
 
 
@@ -56,7 +57,7 @@ def initialize_gateway():
         BLOCKPOST_VAULT_DB=str(STATE / "keys.sqlite"),
         BLOCKPOST_VAULT_KEY_FILE=str(vault_key),
         BLOCKPOST_VAULT_SCOPE="blockpost-compose-demo",
-        BLOCKPOST_QUIC_HELPER="/app/BlockPost.Quic",
+        BLOCKPOST_QUIC_HELPER=HELPER,
     )
     output = subprocess.check_output([*GATEWAY, "init"], text=True, timeout=30)
     values = dict(line.split("=", 1) for line in output.splitlines())
@@ -74,40 +75,22 @@ def wait_for_peer():
 
 
 def receiver_certificate():
-    certificate = STATE / "receiver.pem"
-    private_key = STATE / "receiver.key"
-    ca = STATE / "demo-ca.pem"
-    if certificate.is_file() and private_key.is_file() and ca.is_file():
-        return certificate, private_key, ca
+    certificate = STATE / "receiver-pq.pem"
+    private_key = STATE / "receiver-pq.key"
+    if certificate.is_file() and private_key.is_file():
+        return certificate, private_key
 
-    # Create a demo CA locally and discard its signing key after issuing the server certificate.
-    # Only the public CA certificate is passed to the other gateway.
+    # The demo sender trusts this leaf through the shared public-certificate volume.
     with TemporaryDirectory(dir=STATE) as folder:
         temporary = Path(folder)
         new_certificate = temporary / certificate.name
         new_private_key = temporary / private_key.name
-        new_ca = temporary / ca.name
-        ca_key = temporary / "ca.key"
-        request = temporary / "receiver.csr"
-        extensions = temporary / "server.ext"
-        extensions.write_text("subjectAltName=DNS:gateway-b\nbasicConstraints=critical,CA:FALSE\n"
-                              "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n",
-                              encoding="ascii")
-        for arguments in (
-            ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:secp384r1",
-             "-sha384", "-noenc", "-days", "1", "-subj", "/CN=BlockPost Compose demo CA",
-             "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", ca_key, "-out", new_ca],
-            ["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:secp384r1",
-             "-sha384", "-noenc", "-subj", "/CN=gateway-b", "-keyout", new_private_key, "-out", request],
-            ["x509", "-req", "-in", request, "-CA", new_ca, "-CAkey", ca_key,
-             "-sha384", "-set_serial", "1", "-days", "1", "-extfile", extensions, "-out", new_certificate],
-        ):
-            subprocess.run(["openssl", *arguments], check=True, stdout=subprocess.DEVNULL, timeout=10)
+        subprocess.run([HELPER, "generate-carrier-cert", "gateway-b", new_certificate, new_private_key],
+                       check=True, stdout=subprocess.DEVNULL, timeout=10)
         certificate.unlink(missing_ok=True)
-        new_ca.replace(ca)
         new_private_key.replace(private_key)
         new_certificate.replace(certificate)
-    return certificate, private_key, ca
+    return certificate, private_key
 
 
 class DemoService(BaseHTTPRequestHandler):
@@ -127,8 +110,8 @@ class DemoService(BaseHTTPRequestHandler):
 
 
 def run_receiver(keys):
-    certificate, private_key, ca = receiver_certificate()
-    write_json(OWN_KEYS, {**keys, "tlsCa": ca.read_text(encoding="ascii")})
+    certificate, private_key = receiver_certificate()
+    write_json(OWN_KEYS, {**keys, "tlsCertificate": certificate.read_text(encoding="ascii")})
     peer = wait_for_peer()
     write_json(STATE / "trust.json", [{
         "peerIdentity": peer["peerIdentity"], "role": "gateway", "origins": [],
@@ -142,7 +125,7 @@ def run_receiver(keys):
         "privateKeyFile": str(private_key),
         "quicHelper": None,
     })
-    os.environ.update(BLOCKPOST_DIRECT_CONFIG=str(direct), SSL_CERT_FILE=str(ca))
+    os.environ.update(BLOCKPOST_DIRECT_CONFIG=str(direct))
 
     with ThreadingHTTPServer(("127.0.0.1", 8080), DemoService) as service:
         worker = threading.Thread(target=service.serve_forever, daemon=True)
@@ -158,14 +141,14 @@ def run_receiver(keys):
 def run_sender(keys):
     write_json(OWN_KEYS, keys)
     peer = wait_for_peer()
-    ca = STATE / "peer-ca.pem"
-    ca.write_text(peer["tlsCa"], encoding="ascii")
+    certificate = STATE / "peer-tls-pq.pem"
+    certificate.write_text(peer["tlsCertificate"], encoding="ascii")
     outbound = STATE / "outbound.json"
     write_json(outbound, {"listenPort": 18448, "routes": [{
         "authority": "service.blockpost.test:8080", "route": ROUTE, "tcp": "tls://gateway-b:8443",
         "peerIdentity": peer["peerIdentity"],
     }]})
-    os.environ.update(BLOCKPOST_OUTBOUND_CONFIG=str(outbound), SSL_CERT_FILE=str(ca))
+    os.environ.update(BLOCKPOST_OUTBOUND_CONFIG=str(outbound), BLOCKPOST_PQ_CA_FILE=str(certificate))
     os.execvp(GATEWAY[0], [*GATEWAY, "serve"])
 
 

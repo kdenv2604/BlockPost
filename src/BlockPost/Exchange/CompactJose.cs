@@ -17,12 +17,11 @@ namespace BlockPost.Exchange;
 /// <summary>Компактная подпись и шифрование без привязки к маршрутам и содержимому запросов.</summary>
 public sealed class CompactJose
 {
-    private const string SignatureAlgorithm = "ES256";
 #if !BLOCKPOST_GATEWAY_ONLY
+    private const string SignatureAlgorithm = "ES256";
     private const string RequestAlgorithm = "RSA-OAEP-256";
     private const int RsaKeyBytes = 384;
     private sealed record RequestHeader(string Alg, string Enc, string Kid);
-#endif
     private const string ReplyAlgorithm = "dir";
     private const string EncryptionAlgorithm = "A256GCM";
     private const string P256Oid = "1.2.840.10045.3.1.7";
@@ -31,6 +30,7 @@ public sealed class CompactJose
     private const int TagBytes = 16;
     private const int SignatureBytes = 64;
     private const DSASignatureFormat SignatureFormat = DSASignatureFormat.IeeeP1363FixedFieldConcatenation;
+#endif
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -42,6 +42,7 @@ public sealed class CompactJose
         MaxDepth = 8
     };
 
+#if !BLOCKPOST_GATEWAY_ONLY
     private readonly int _maxEnvelopeLength;
 
     private sealed record SignatureHeader(string Alg, string Kid);
@@ -52,12 +53,14 @@ public sealed class CompactJose
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxEnvelopeLength);
         _maxEnvelopeLength = maxEnvelopeLength;
     }
+#endif
 
     public static byte[] Serialize<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, Json);
 
     public static T Deserialize<T>(ReadOnlySpan<byte> value) =>
         JsonSerializer.Deserialize<T>(value, Json) ?? throw new JsonException("Требуется объект профиля.");
 
+#if !BLOCKPOST_GATEWAY_ONLY
     /// <summary>Возвращает непроверенный kid для поиска доверенного ключа. Подпись проверяется отдельно.</summary>
     public string ReadSigner(string jws) => ReadSignatureHeader(SplitEnvelope(jws, 3)[0]).Kid;
 
@@ -88,7 +91,6 @@ public sealed class CompactJose
         return DecodeBase64Url(parts[1]);
     }
 
-#if !BLOCKPOST_GATEWAY_ONLY
     public string SealRequest(ReadOnlySpan<byte> payload, RSA recipient, string recipientKid)
     {
         RequireKeyId(recipientKid);
@@ -130,7 +132,6 @@ public sealed class CompactJose
         }
     }
 
-#endif
     public string SealReply(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> replyKey)
     {
         string header = EncodeBase64Url(Serialize(new ReplyHeader(ReplyAlgorithm, EncryptionAlgorithm)));
@@ -147,8 +148,6 @@ public sealed class CompactJose
         RequireCiphertextParts(parts);
         return Decrypt(parts, replyKey);
     }
-
-    public static string GetKeyId(ReadOnlySpan<byte> spki) => EncodeBase64Url(SHA256.HashData(spki));
 
     public static ECDsa ImportSignatureKey(ReadOnlySpan<byte> spki)
     {
@@ -168,7 +167,6 @@ public sealed class CompactJose
         }
     }
 
-#if !BLOCKPOST_GATEWAY_ONLY
     public static RSA ImportRecipientKey(ReadOnlySpan<byte> spki)
     {
         var key = RSA.Create();
@@ -188,9 +186,12 @@ public sealed class CompactJose
     }
 
 #endif
+    public static string GetKeyId(ReadOnlySpan<byte> spki) => EncodeBase64Url(SHA256.HashData(spki));
+
     public static string EncodeBase64Url(ReadOnlySpan<byte> value) =>
         Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
+#if !BLOCKPOST_GATEWAY_ONLY
     public byte[] DecodeBase64Url(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
@@ -263,7 +264,6 @@ public sealed class CompactJose
             throw new CryptographicException("Требуется ключ ES256 на кривой P-256.");
     }
 
-#if !BLOCKPOST_GATEWAY_ONLY
     private static void RequireRecipientKey(RSA key)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -271,7 +271,6 @@ public sealed class CompactJose
             throw new CryptographicException("Требуется RSA-3072.");
     }
 
-#endif
     private static void RequireAesKey(ReadOnlySpan<byte> key)
     {
         if (key.Length != AesKeyBytes)
@@ -307,4 +306,5 @@ public sealed class CompactJose
     }
 
     private static long EncodedLength(int bytes) => (bytes * 4L + 2) / 3;
+#endif
 }

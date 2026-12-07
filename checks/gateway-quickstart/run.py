@@ -20,6 +20,7 @@ from queue import Queue
 HOST = "127.0.0.1"
 GREETING = b"backend ready\n"
 TRAILER = b"backend received EOF\n"
+ML_DSA_87_OID = bytes.fromhex("0609608648016503040313")
 
 
 def command(*args, env=None):
@@ -39,6 +40,17 @@ def reserve_ports(count):
 def write_json(path, value):
     path.write_text(json.dumps(value), encoding="utf-8")
     path.chmod(0o600)
+
+
+def create_carrier_certificate(args, certificate, private_key, host=HOST):
+    if args.openssl is None:
+        command(args.helper, "generate-carrier-cert", host, certificate, private_key)
+    else:
+        command(args.openssl, "req", "-x509", "-newkey", "ML-DSA-87", "-noenc", "-days", "1",
+                "-subj", f"/CN={host}", "-addext", f"subjectAltName=IP:{host}",
+                "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
+                "-addext", "keyUsage=critical,digitalSignature", "-keyout", private_key, "-out", certificate)
+    private_key.chmod(0o400)
 
 
 class Backend(socketserver.ThreadingTCPServer):
@@ -88,6 +100,7 @@ class Gateway:
         self.launch = [args.dotnet, args.application]
         self.proxy, self.direct, self.wss = ports
         self.helper = args.helper
+        self.openssl = args.openssl
         self.use_quic = args.quic
         self.use_wss = args.wss
         self.route = route
@@ -116,25 +129,23 @@ class Gateway:
             tcpRoutes=[dict(name=route, upstreamHost=HOST, upstreamPort=backend.server_address[1])]))
         certificate = directory / "carrier.pem"
         private_key = directory / "carrier.key"
-        command(args.openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:secp384r1",
-                "-sha384", "-nodes", "-days", "1", "-subj", f"/CN={HOST}", "-addext", f"subjectAltName=IP:{HOST}",
-                "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
-                "-addext", "keyUsage=critical,digitalSignature",
-                "-keyout", private_key, "-out", certificate)
-        private_key.chmod(0o400)
+        create_carrier_certificate(args, certificate, private_key)
         self.tls = dict(certificateFile=str(certificate), privateKeyFile=str(private_key))
         self.configure_direct()
         init = self.call("init").splitlines()
         assert len(init) == 1 and init[0].startswith("BLOCKPOST_PEER_IDENTITY="), init
         self.peer_identity = init[0].split("=", 1)[1]
         identity = base64.b64decode(self.peer_identity, validate=True)
-        assert identity.startswith(b"BPI2") and len(identity) > 1952
+        assert identity.startswith(b"BPI3\x30") and ML_DSA_87_OID in identity[5:32]
         digest = hashlib.sha256(identity)
         self.fingerprint = "SHA256:" + digest.hexdigest().upper()
 
-    def configure(self, peer, *, peer_identity=None, unknown_route=False):
+    def configure(self, peer, *, peer_identity=None, unknown_route=False, wss_primary=None):
         entry = dict(authority=peer.authority, route=peer.route)
-        if self.use_wss:
+        if wss_primary is not None:
+            entry["wss"] = f"wss://{HOST}:{wss_primary}/blockpost/v1/tunnel"
+            entry["tcp"] = f"tls://{HOST}:{peer.direct}"
+        elif self.use_wss:
             entry["wss"] = f"wss://{HOST}:{peer.wss}/blockpost/v1/tunnel"
         elif self.use_quic:
             entry["quic"] = f"quic://{HOST}:{peer.direct}"
@@ -147,10 +158,12 @@ class Gateway:
             routes.append(dict(entry, authority="unknown-remote.example:443", route="unknown-remote"))
         write_json(self.directory / "outbound.json", dict(listenPort=self.proxy, routes=routes))
 
-    def configure_direct(self):
+    def configure_direct(self, *, also_tcp=False):
         config = dict(self.tls)
         if self.use_wss:
             config["wssAddress"] = f"{HOST}:{self.wss}"
+            if also_tcp:
+                config["tcpAddress"] = f"{HOST}:{self.direct}"
         elif self.use_quic:
             config["quicAddress"] = f"{HOST}:{self.direct}"
         else:
@@ -162,10 +175,10 @@ class Gateway:
 
     def report(self):
         report = json.loads(self.call("learning", "fingerprints"))
-        assert report["version"] == 2 and report["localFingerprint"] == self.fingerprint, report
+        assert report["version"] == 3 and report["localFingerprint"] == self.fingerprint, report
         return report
 
-    def start(self):
+    def start(self, *, check_forbidden=True):
         assert self.process is None
         with self.log.open("w", encoding="utf-8") as output:
             self.process = subprocess.Popen([*self.launch, "serve"], env=self.env,
@@ -174,7 +187,7 @@ class Gateway:
         deadline = time.monotonic() + 30
         while self.process.poll() is None and time.monotonic() < deadline:
             if "BLOCKPOST_GATEWAY_READY" in self.log.read_text(encoding="utf-8"):
-                if self.use_wss:
+                if self.use_wss and check_forbidden:
                     self.check_forbidden()
                 return
             time.sleep(0.1)
@@ -189,6 +202,13 @@ class Gateway:
             response = result.stdout[1:]
             assert response.split(b"\r\n", 1)[0].split()[1] == b"403"
             assert b"<h1>BlockPost</h1>" in response
+
+    def check_classical_exchange_rejected(self):
+        # Этот клиент предназначен только для отрицательной проверки локального TLS-входа.
+        result = subprocess.run([self.openssl, "s_client", "-connect", f"{HOST}:{self.wss}",
+                                 "-tls1_3", "-groups", "X25519", "-alpn", "http/1.1", "-brief"],
+                                input=b"", capture_output=True, timeout=10)
+        assert result.returncode != 0 and b"alert number 40" in result.stderr.lower(), result
 
     def stop(self):
         service = self.process
@@ -259,6 +279,33 @@ def connect(gateway, authority, expected, *, backend_first=None):
         assert stream.recv(1) == b""
 
 
+def check_carrier_name_and_no_fallback(args, first, second, spare, backend):
+    # Сначала проверяем, что TCP действительно доступен как резерв недоступного WSS.
+    spare.stop()
+    first.stop()
+    second.stop()
+    second.configure_direct(also_tcp=True)
+    first.configure(second, peer_identity=second.peer_identity, wss_primary=spare.wss)
+    second.start()
+    first.start()
+    connect(first, second.authority, 200)
+    requests = backend.requests
+
+    # Тот же WSS теперь отвечает, но сертификат выдан на другой IP-адрес.
+    certificate = spare.directory / "wrong-san.pem"
+    private_key = spare.directory / "wrong-san.key"
+    create_carrier_certificate(args, certificate, private_key, "127.0.0.2")
+    spare.tls = dict(certificateFile=str(certificate), privateKeyFile=str(private_key))
+    spare.configure_direct()
+    spare.start(check_forbidden=False)
+    rejected = subprocess.run([spare.helper, "dial-wss", f"{HOST}:{spare.wss}", HOST], input=b"",
+                              capture_output=True, timeout=12)
+    assert rejected.returncode != 0 and rejected.stdout[:1] == b"\x02", rejected
+    connect(first, second.authority, 502)
+    assert backend.requests == requests, "Отказ проверки TLS ошибочно запустил запасной TCP"
+    print("PASS Неверный SAN сертификата WSS остановил попытку без перехода на проверенный TCP", flush=True)
+
+
 def run(args):
     with ExitStack() as cleanup:
         root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="bp-q-"))).resolve()
@@ -275,6 +322,9 @@ def run(args):
         spare.configure(second, peer_identity=second.peer_identity)
         first.start()
         second.start()
+        if args.wss and args.openssl is not None:
+            first.check_classical_exchange_rejected()
+            print("PASS WSS отклонил клиента без обязательной группы ML‑KEM‑1024", flush=True)
 
         legacy = subprocess.run([*first.launch, "learning", "introduce", str(root / "legacy.json")],
                                 env=first.env, capture_output=True, timeout=10)
@@ -305,7 +355,7 @@ def run(args):
             assert len(report["peers"]) == 2, report
             assert {item["fingerprint"] for item in report["peers"]} == {peer.fingerprint}, report
             assert {item["binding"]["direction"] for item in report["peers"]} == {"incoming", "outgoing"}, report
-        print("PASS Два существующих маршрута выучены без УЦ и RSA, данные и EOF прошли в обе стороны", flush=True)
+        print("PASS Два существующих маршрута выучены без общего УЦ, данные и EOF прошли в обе стороны", flush=True)
 
         for gateway, partner in ((first, reports[1]), (second, reports[0])):
             path = root / "fingerprints.json"
@@ -357,13 +407,16 @@ def run(args):
         assert second.report() == reports[1] and second_backend.requests == requests
         print("PASS Замена ключа на том же адресе отклонена по обеим сторонам при открытом окне", flush=True)
 
+        if args.wss:
+            check_carrier_name_and_no_fallback(args, first, second, spare, second_backend)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("sqlite", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--dotnet", default="dotnet")
-    parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--openssl", help="OpenSSL 3.5+ для независимой генерации сертификатов ML-DSA-87")
     parser.add_argument("--helper", required=True, type=lambda path: Path(path).resolve(strict=True))
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--wss", action="store_true")

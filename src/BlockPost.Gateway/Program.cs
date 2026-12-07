@@ -15,11 +15,11 @@ try
         return 0;
     }
 
-    if (args is not (["init"] or ["init", "hybrid"] or ["serve"] or ["learning", "status" or "disable" or "fingerprints"] or
+    if (args is not (["init"] or ["init", "pq"] or ["serve"] or ["learning", "status" or "disable" or "fingerprints"] or
         ["learning", "enable" or "compare", _] or ["direction", "status"] or
         ["direction", "incoming" or "outgoing", "on" or "off"]))
     {
-        Console.Error.WriteLine("Usage: BlockPost.Gateway.dll init [hybrid] | serve | --version | learning status | learning disable | learning enable <duration> | learning fingerprints | learning compare <peer.json>");
+        Console.Error.WriteLine("Usage: BlockPost.Gateway.dll init [pq] | serve | --version | learning status | learning disable | learning enable <duration> | learning fingerprints | learning compare <peer.json>");
         Console.Error.WriteLine("       BlockPost.Gateway.dll direction status | direction <incoming|outgoing> <on|off>");
         return 2;
     }
@@ -35,7 +35,7 @@ try
     var windowsSettings = windowsConfig is null ? null : GatewayWindowsSettings.Load(windowsConfig);
     var directPath = OptionalAbsolutePath("BLOCKPOST_DIRECT_CONFIG");
     var direct = directPath is null ? null : GatewayDirectSettings.Load(directPath);
-    string helper = OptionalAbsolutePath("BLOCKPOST_QUIC_HELPER") ?? direct?.QuicHelper ?? GatewayHybridChannel.DefaultHelper();
+    string helper = OptionalAbsolutePath("BLOCKPOST_QUIC_HELPER") ?? direct?.QuicHelper ?? GatewayPqChannel.DefaultHelper();
     var controlPath = GatewayDirectionControl.SocketPath(socketPath);
     if (args[0] == "direction")
     {
@@ -44,7 +44,7 @@ try
         return 0;
     }
 
-    var keys = new GatewayHybridIdentityStore(RequiredAbsolutePath("BLOCKPOST_VAULT_DB"), settings.SqliteLibrary,
+    var keys = new GatewayPqIdentityStore(RequiredAbsolutePath("BLOCKPOST_VAULT_DB"), settings.SqliteLibrary,
         RequiredAbsolutePath("BLOCKPOST_VAULT_KEY_FILE"), RequiredSetting("BLOCKPOST_VAULT_SCOPE"));
     var stateDirectory = Path.GetDirectoryName(Path.GetFullPath(settings.DatabaseFile))!;
     var state = new GatewayState(stateDirectory, keys);
@@ -57,10 +57,13 @@ try
         BlacklistStore.OpenExistingExternal(settings.DatabaseFile, settings.SqliteLibrary).OpenReplayStore(installationId);
     }
 
-    if (args is ["init"] or ["init", "hybrid"])
+    if (args is ["init"] or ["init", "pq"])
     {
         // Provisioning is an explicit operator action. The service startup below only reads state.
         using var operation = state.LockProvisioning();
+        using var identityTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
+        Task<GatewayPqIdentity> ProvisionIdentityAsync() =>
+            keys.CreateOrLoadAsync(token => GatewayPqChannel.GeneratePrivateKeyAsync(helper, token), identityTimeout.Token);
         if (args.Length == 2)
         {
             // Старая установка подтверждается по карточке и журналу повторов. Её закрытый
@@ -68,14 +71,14 @@ try
             var oldBlacklist = BlacklistStore.OpenExistingExternal(settings.DatabaseFile, settings.SqliteLibrary);
             var existing = state.Gate.OpenExisting((_, id) => oldBlacklist.OpenReplayStore(id));
             oldBlacklist.OpenLearningStore(existing).Disable();
-            using var migrated = keys.CreateOrLoad();
+            using var migrated = await ProvisionIdentityAsync();
         }
         else
         {
             var startup = state.Gate.GetStartupStatus(ValidateInstallation);
             if (startup.Mode == InstallationStartupMode.RecoveryRequired)
                 throw new InstallationStateException(startup.Failure ?? InstallationFailure.StateValidationFailed,
-                    "The installation requires recovery or explicit hybrid identity initialization.");
+                    "The installation requires recovery or explicit post-quantum identity initialization.");
 
             if (startup.Mode != InstallationStartupMode.Ready)
             {
@@ -93,7 +96,7 @@ try
 
                 if (preparingId is { } id)
                 {
-                    using var provisioned = keys.CreateOrLoad();
+                    using var provisioned = await ProvisionIdentityAsync();
                     BlacklistStore.OpenExternal(settings.DatabaseFile, settings.SqliteLibrary)
                         .OpenReplayStore(id, initialize: true);
                 }
@@ -102,8 +105,7 @@ try
         }
 
         using var configured = keys.Load();
-        using var identityTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
-        Console.WriteLine($"BLOCKPOST_PEER_IDENTITY={await GatewayHybridChannel.ReadPublicIdentityAsync(helper, configured, identityTimeout.Token)}");
+        Console.WriteLine($"BLOCKPOST_PEER_IDENTITY={await GatewayPqChannel.ReadPublicIdentityAsync(helper, configured, identityTimeout.Token)}");
         return 0;
     }
 
@@ -117,7 +119,7 @@ try
         {
             using var identity = keys.Load();
             using var identityTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
-            string publicKey = await GatewayHybridChannel.ReadPublicIdentityAsync(helper, identity, identityTimeout.Token);
+            string publicKey = await GatewayPqChannel.ReadPublicIdentityAsync(helper, identity, identityTimeout.Token);
             Console.WriteLine(args is ["learning", "compare", var peerFile]
                 ? peers.Compare(publicKey, ReadPeerReport(peerFile))
                 : peers.Report(publicKey));
@@ -137,7 +139,7 @@ try
     var trust = new GatewayTrustRegistry(settings.TrustFile, httpRoutes, routes, validateIdentity: GatewayPeerIdentity.Parse);
     using var directions = new GatewayDirectionControl(stateDirectory);
     var transportTimeout = TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds);
-    GatewayHybridIdentity LoadIdentity()
+    GatewayPqIdentity LoadIdentity()
     {
         if (state.Gate.OpenExisting(ValidateInstallation) != readyId)
             throw new InvalidOperationException("The installation changed while the Gateway was running.");

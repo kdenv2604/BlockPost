@@ -24,7 +24,7 @@ Server builds include these notices as KCP2K-MIT.txt and KCP-ORIGINAL-MIT.txt.
 https://github.com/MirrorNetworking/kcp2k/commit/66efda6686f649838d42f078fbaabf56ac449de4
 https://github.com/skywind3000/kcp/blob/1.7/LICENSE
 
-Windows Go TLS helper
+Legacy Windows Go TLS helper
 RuSar.GoTls.exe is built with Go 1.26.4. The Go standard library and linked
 golang.org/x/crypto, golang.org/x/net and golang.org/x/sys code use BSD-3-Clause.
 The original license and patent notices are in Go/1.26.4 in the source tree.
@@ -33,17 +33,24 @@ Windows builds copy the notices alongside the helper.
 https://github.com/golang/go/tree/go1.26.4
 
 BlockPost Post-Quantum transport helper
-BlockPost.Quic is built with Go 1.26.4, quic-go v0.65.0 and CIRCL v1.6.5.
+BlockPost.Quic is built with Go 1.27.4 and quic-go v0.65.0.
 quic-go uses the MIT License and its original notice is in quic-go/0.65.0.
-CIRCL provides the ML-DSA-65 implementation and uses the BSD-3-Clause license.
-Its original notice is in CIRCL-LICENSE.txt.
 The Go standard library and linked golang.org/x/crypto v0.54.0,
 golang.org/x/net v0.56.0 and golang.org/x/sys v0.47.0 code use BSD-3-Clause.
-Their original license and patent notices are in Go/1.26.4. The linked
+Their original license and patent notices are in Go/1.27.4. The linked
 modules can vary by target. Distribute these notices with the helper.
 
+https://github.com/golang/go/tree/go1.27.4
 https://github.com/quic-go/quic-go/tree/v0.65.0
-https://github.com/cloudflare/circl/tree/v1.6.5
+
+Bundled .NET packages
+Gateway builds include Microsoft.Extensions.Hosting.WindowsServices 10.0.14
+and its dependency System.ServiceProcess.ServiceController 10.0.14.
+Both packages are licensed under MIT. The original license and notices are
+included under dotnet/10.0.14.
+
+https://www.nuget.org/packages/Microsoft.Extensions.Hosting.WindowsServices/10.0.14
+https://www.nuget.org/packages/System.ServiceProcess.ServiceController/10.0.14
 
 Host dependencies
 SQLite is used as a host-provided native library and is in the public domain.

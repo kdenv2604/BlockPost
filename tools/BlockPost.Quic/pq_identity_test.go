@@ -6,20 +6,17 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"testing"
 	"time"
-
-	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
 func TestPQMutualIdentityAndHalfClose(t *testing.T) {
@@ -34,19 +31,19 @@ func TestPQMutualIdentityAndHalfClose(t *testing.T) {
 	}
 	serverResult := make(chan result, 1)
 	go func() {
-		pair, err := pqAuthenticate(ctx, server, serverIdentity, true)
+		pair, err := pqAuthenticate(ctx, server, true)
 		serverResult <- result{pair, err}
 	}()
-	pair, err := pqAuthenticate(ctx, client, clientIdentity, false)
-	if err != nil || !bytes.Equal(pair, serverIdentity.publicBytes()) {
-		t.Fatalf("клиент не подтвердил обе подписи шлюза: %v", err)
+	pair, err := pqAuthenticate(ctx, client, false)
+	if err != nil || !bytes.Equal(pair, testPQPublic(t, serverIdentity)) {
+		t.Fatalf("клиент не подтвердил подпись шлюза ML-DSA-87: %v", err)
 	}
 	accepted := <-serverResult
-	if accepted.err != nil || !bytes.Equal(accepted.pair, clientIdentity.publicBytes()) {
-		t.Fatalf("сервер не подтвердил обе подписи шлюза: %v", accepted.err)
+	if accepted.err != nil || !bytes.Equal(accepted.pair, testPQPublic(t, clientIdentity)) {
+		t.Fatalf("сервер не подтвердил подпись шлюза ML-DSA-87: %v", accepted.err)
 	}
 	state := client.ConnectionState()
-	if state.CurveID != tls.X25519MLKEM768 || state.Version != tls.VersionTLS13 || state.DidResume {
+	if state.CurveID != tls.MLKEM1024 || state.Version != tls.VersionTLS13 || state.DidResume {
 		t.Fatal("использована неверная группа TLS или возобновление")
 	}
 	if err := server.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -86,147 +83,119 @@ func TestPQMutualIdentityAndHalfClose(t *testing.T) {
 	}
 }
 
-func TestPQRequiresBothSignaturesAndHybridGroup(t *testing.T) {
-	for _, name := range []string{"classical-only", "other-hybrid", "tls-without-mldsa"} {
+func TestPQRequiresMLDSA87AndMLKEM1024(t *testing.T) {
+	for _, name := range []string{"previous-classical", "previous-hybrid", "no-certificate", "wrong-parameters", "wrong-role", "wrong-alpn"} {
 		t.Run(name, func(t *testing.T) {
 			clientIdentity, serverIdentity := testPQIdentity(t), testPQIdentity(t)
 			clientConfig, serverConfig := testPQConfig(t, clientIdentity, false), testPQConfig(t, serverIdentity, true)
 			switch name {
-			case "classical-only":
-				clientConfig.CurvePreferences = []tls.CurveID{tls.X25519}
-			case "other-hybrid":
-				clientConfig.CurvePreferences = []tls.CurveID{tls.SecP384r1MLKEM1024}
+			case "previous-classical":
+				clientConfig.CurvePreferences = []tls.CurveID{previousClassicalGroup}
+			case "previous-hybrid":
+				clientConfig.CurvePreferences = []tls.CurveID{previousHybridGroup}
+			case "no-certificate":
+				clientConfig.Certificates = nil
+			case "wrong-parameters":
+				key := testMLDSAKey(t, mldsa.MLDSA65())
+				template := &x509.Certificate{
+					SerialNumber: big.NewInt(1),
+					NotBefore:    time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+					DNSNames: []string{pqCertificateDNS}, BasicConstraintsValid: true,
+					KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+				}
+				leaf := testInnerCertificate(t, template, template, key, key)
+				clientConfig.Certificates = []tls.Certificate{{Certificate: [][]byte{leaf.Raw}, PrivateKey: key}}
+			case "wrong-role":
+				cert, err := selfSignedPQCertificate(pqCertificateDNS, clientIdentity, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+				if err != nil {
+					t.Fatal(err)
+				}
+				clientConfig.Certificates = []tls.Certificate{cert}
+			case "wrong-alpn":
+				clientConfig.NextProtos = []string{"blockpost-test/wrong"}
 			}
 			client, server := testPQConnection(t, clientConfig, serverConfig)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			serverResult := make(chan error, 1)
 			go func() {
-				_, err := pqAuthenticate(ctx, server, serverIdentity, true)
+				_, err := pqAuthenticate(ctx, server, true)
 				serverResult <- err
 			}()
-			handshake := client.HandshakeContext(ctx)
-			if (name == "tls-without-mldsa") != (handshake == nil) {
-				t.Fatalf("неожиданный результат рукопожатия TLS: %v", handshake)
-			}
-			_ = client.NetConn().Close()
+			_ = client.HandshakeContext(ctx)
 			if err := <-serverResult; err == nil {
-				t.Fatal("сервер принял соединение без согласованной гибридной группы и обеих подписей")
-			}
-		})
-	}
-}
-
-func TestPQProofRejectsReplayAndSubstitution(t *testing.T) {
-	client, server := testPQIdentity(t), testPQIdentity(t)
-	binding := bytes.Repeat([]byte{1}, pqExporterSize)
-	var signed bytes.Buffer
-	if err := writePQProof(&signed, client, pqClientRole, binding, server.signingSPKI); err != nil {
-		t.Fatal(err)
-	}
-	raw := signed.Bytes()
-	public, err := readPQProof(bytes.NewReader(raw), pqClientRole, binding, client.signingSPKI, server.signingSPKI)
-	if err != nil || !bytes.Equal(public, client.quantumPublic) {
-		t.Fatalf("исходная подпись отклонена: %v", err)
-	}
-
-	for _, name := range []string{"new-session", "reflection", "receiver", "sender", "public-key", "signature", "missing"} {
-		t.Run(name, func(t *testing.T) {
-			frame := bytes.Clone(raw)
-			exporter, from, to := binding, client.signingSPKI, server.signingSPKI
-			role := pqClientRole
-			switch name {
-			case "new-session":
-				exporter = bytes.Repeat([]byte{2}, pqExporterSize)
-			case "reflection":
-				role = pqServerRole
-				frame[len(pqProofMagic)] = role
-			case "receiver":
-				to = client.signingSPKI
-			case "sender":
-				from = server.signingSPKI
-			case "public-key":
-				copy(frame[pqProofHeader:], server.quantumPublic)
-			case "signature":
-				frame[len(frame)-1] ^= 0x80
-			case "missing":
-				frame = frame[:pqProofHeader+mldsa65.PublicKeySize]
-			}
-			if _, err := readPQProof(bytes.NewReader(frame), role, exporter, from, to); err == nil {
-				t.Fatal("изменённое доказательство принято")
+				t.Fatal("сервер принял соединение без обязательной криптографии и протокола")
 			}
 		})
 	}
 }
 
 func TestPQPrivateFrameAndRawTransportEOF(t *testing.T) {
-	for _, curve := range []elliptic.Curve{elliptic.P384(), elliptic.P256()} {
-		t.Run(curve.Params().Name, func(t *testing.T) {
-			key, err := ecdsa.GenerateKey(curve, rand.Reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			der, err := x509.MarshalPKCS8PrivateKey(key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			frame := binary.BigEndian.AppendUint16(nil, uint16(len(der)))
-			frame = append(frame, der...)
-			var seed [mldsa65.SeedSize]byte
-			if _, err := rand.Read(seed[:]); err != nil {
-				t.Fatal(err)
-			}
-			frame = append(frame, seed[:]...)
-			identity, err := readPQIdentity(bytes.NewReader(frame))
-			if curve != elliptic.P384() {
-				if err == nil {
-					t.Fatal("принят закрытый ключ P-256")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			pair := identity.publicBytes()
-			if string(pair[:4]) != pqIdentityMagic ||
-				int(binary.BigEndian.Uint16(pair[4:6])) != len(identity.signingSPKI) ||
-				!bytes.Equal(pair[6:6+len(identity.signingSPKI)], identity.signingSPKI) ||
-				!bytes.Equal(pair[6+len(identity.signingSPKI):], identity.quantumPublic) {
-				t.Fatal("неверное кодирование двух открытых ключей")
-			}
-		})
+	key := testPQIdentity(t)
+	makeFrame := func(key *mldsa.PrivateKey) []byte {
+		der, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(binary.BigEndian.AppendUint16(nil, uint16(len(der))), der...)
+	}
+	frame := makeFrame(key)
+	identity, err := readPQIdentity(bytes.NewReader(frame))
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := testPQPublic(t, identity)
+	if string(public[:4]) != "BPI3" || !bytes.Equal(public, testPQPublic(t, key)) {
+		t.Fatal("неверный маркер или неверный ключ")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(public[4:])
+	if err != nil || !isPQPublicKey(parsed) {
+		t.Fatalf("неверное кодирование ML-DSA-87 SPKI: %v", err)
+	}
+	trailing := append(bytes.Clone(frame), 0)
+	binary.BigEndian.PutUint16(trailing[:2], uint16(len(trailing)-2))
+	for _, malformed := range [][]byte{frame[:len(frame)-1], trailing, makeFrame(testMLDSAKey(t, mldsa.MLDSA65()))} {
+		if _, err := readPQIdentity(bytes.NewReader(malformed)); err == nil {
+			t.Fatal("недопустимый закрытый ключ принят")
+		}
 	}
 	local, peer := net.Pipe()
 	defer local.Close()
 	if err := peer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err := (pqCiphertextConn{local}).Read(make([]byte, 1))
+	_, err = (pqCiphertextConn{local}).Read(make([]byte, 1))
 	if !errors.Is(err, errPQTruncated) {
 		t.Fatalf("сырое закрытие ошибочно принято за close_notify: %v", err)
 	}
 }
 
-func testPQIdentity(t *testing.T) *pqIdentity {
+func testPQIdentity(t *testing.T) *mldsa.PrivateKey {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var seed [mldsa65.SeedSize]byte
-	if _, err := rand.Read(seed[:]); err != nil {
-		t.Fatal(err)
-	}
-	identity, err := newPQIdentity(key, &seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return identity
+	return testMLDSAKey(t, mldsa.MLDSA87())
 }
 
-func testPQConfig(t *testing.T, identity *pqIdentity, server bool) *tls.Config {
+func testMLDSAKey(t *testing.T, parameters mldsa.Parameters) *mldsa.PrivateKey {
 	t.Helper()
-	config, err := identity.tlsConfig(server)
+	key, err := mldsa.GenerateKey(parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func testPQPublic(t *testing.T, identity *mldsa.PrivateKey) []byte {
+	t.Helper()
+	public, err := encodePQIdentity(identity.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return public
+}
+
+func testPQConfig(t *testing.T, identity *mldsa.PrivateKey, server bool) *tls.Config {
+	t.Helper()
+	config, err := pqIdentityTLSConfig(identity, server)
 	if err != nil {
 		t.Fatal(err)
 	}

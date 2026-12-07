@@ -71,7 +71,7 @@ internal static class GatewayDirectService
             var completed = await Task.WhenAny(loops);
             await completed;
             if (!stopping.IsCancellationRequested)
-                throw new IOException("A hybrid transport listener stopped unexpectedly.");
+                throw new IOException("A transport listener stopped unexpectedly.");
 
             async Task StartPrivateCarrierAsync(string command, string address, GatewayDirectSettings direct)
             {
@@ -95,14 +95,14 @@ internal static class GatewayDirectService
                 };
                 foreach (string argument in new[] { command, address, path, certificate, key })
                     start.ArgumentList.Add(argument);
-                var process = Process.Start(start) ?? throw new IOException("Could not start the hybrid transport helper.");
+                var process = Process.Start(start) ?? throw new IOException("Could not start the transport helper.");
                 processes.Add(process);
                 using var startup = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 startup.CancelAfter(timeout);
                 byte[] status = new byte[1];
                 await process.StandardOutput.BaseStream.ReadExactlyAsync(status, startup.Token).AsTask().WaitAsync(startup.Token);
                 if (status[0] != 0)
-                    throw new IOException($"The hybrid transport helper did not start: {command}.");
+                    throw new IOException($"The transport helper did not start: {command}.");
                 loops.Add(process.WaitForExitAsync(lifetime.Token));
             }
         }

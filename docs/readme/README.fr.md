@@ -4,13 +4,13 @@ Protection post-quantique
 
 [Toutes les langues](../../README.md)
 
-BlockPost relie des systèmes de confiance par des tunnels chiffrés. La passerelle utilise le même profil de tunnel TCP signé sur QUIC, WSS et TLS/TCP. Le proxy CONNECT local facultatif accepte uniquement les couples hôte-port configurés et tente les transports activés dans l’ordre **QUIC → WSS → TLS/TCP**. Chaque tunnel accepté aboutit au service TCP local autorisé. Après une négociation TLS hybride, les requêtes sans mise à niveau WebSocket reçoivent la page **BlockPost · 403 Forbidden**, qui suit le thème clair ou sombre du navigateur.
+BlockPost relie des systèmes de confiance par des tunnels chiffrés. La passerelle utilise le même profil de tunnel TCP signé sur QUIC, WSS et TLS/TCP. Le proxy CONNECT local facultatif accepte uniquement les couples hôte-port configurés et tente les transports activés dans l’ordre **QUIC → WSS → TLS/TCP**. Chaque tunnel accepté aboutit au service TCP local autorisé. Les navigateurs qui prennent en charge ML-KEM-1024 et ML-DSA-87 dans TLS et font confiance au certificat reçoivent la page **BlockPost · 403 Forbidden** pour les requêtes sans mise à niveau WebSocket.
 
 ## Installation
 
-**BlockPost Gateway** inclut des modèles systemd pour Linux et nécessite ASP.NET Core Runtime 10 ainsi que SQLite 3.37 ou une version ultérieure avec prise en charge des mutex. [Télécharger Gateway 1.3.0 et sa somme SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
+**BlockPost Gateway** inclut des modèles systemd pour Linux et nécessite ASP.NET Core Runtime 10 ainsi que SQLite 3.37 ou une version ultérieure avec prise en charge des mutex. [Versions de Gateway et sommes SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
 
-L’utilitaire natif prend en charge les trois transports et le canal interne sur Windows x64 et ARM64, Linux x64 et ARM64 et FreeBSD i386, x64 et ARM64. BlockPost Server dispose d’un guide distinct pour la compilation depuis les sources. [Déploiement de Gateway](../DEPLOY.md) · [Configuration de Server](../SERVER.md)
+L’utilitaire natif prend en charge les trois transports et le canal interne sur Windows x64 et ARM64, Linux x64 et ARM64 et FreeBSD i386, x64 et ARM64. [Déploiement de Gateway](../DEPLOY.md)
 
 Synchronisez les horloges des deux systèmes via NTP pour vérifier la validité des certificats.
 
@@ -18,7 +18,9 @@ La passerelle chiffre les clés privées avec AES-256-GCM avant de les stocker d
 
 ## Mode d’apprentissage des passerelles
 
-Gateway 1.3.0 exige TLS 1.3 avec X25519MLKEM768 sur QUIC, WSS, TCP direct et dans le canal interne. ECDSA P‑384/SHA‑384 et ML‑DSA‑65 prouvent la possession des deux clés. La preuve ML‑DSA est liée à l’exportateur TLS de cette session. Une empreinte SHA‑256 couvre l’identité publique `BPI2` complète. RSA, P‑256, la reprise de session et le 0‑RTT sont désactivés. Pour migrer, exécutez `init hybrid` puis inscrivez de nouveau les passerelles.
+Gateway 1.4.0 exige TLS 1.3 avec ML-KEM-1024 et ML-DSA-87 sur QUIC, WSS, TCP direct et dans le canal interne. Les passerelles s’authentifient mutuellement avec des certificats ML-DSA-87. L’empreinte SHA‑256 couvre toute l’identité `BPI3`, qui contient la clé publique au format DER SPKI. La reprise de session et le 0‑RTT sont désactivés. Pour migrer, renouvelez les certificats de transport, exécutez `init pq` et inscrivez de nouveau les passerelles.
+
+Les bibliothèques tierces peuvent prendre en charge des algorithmes asymétriques classiques. Le tunnel de BlockPost compilé utilise uniquement ML-KEM-1024 pour l’échange de clés et ML-DSA-87 pour les signatures.
 
 Ouvrez une fenêtre sur les deux passerelles avec `gateway learning enable 2m` et utilisez une route déjà configurée. Fermez la fenêtre avec `gateway learning disable`. Échangez les résultats de `gateway learning fingerprints` par un canal de confiance et comparez-les avec `gateway learning compare peer.json`. Les deux extrémités doivent utiliser le nouveau protocole.
 
@@ -26,7 +28,7 @@ Ouvrez une fenêtre sur les deux passerelles avec `gateway learning enable 2m` e
 
 ## Compiler à partir du code source
 
-Compilez Gateway avec le SDK .NET 10 et `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Utilisez Go 1.26.4 pour compiler l’utilitaire natif. [Déploiement](../DEPLOY.md)
+Compilez Gateway avec le SDK .NET 10 et `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Utilisez Go 1.27.4 pour compiler l’utilitaire natif. [Déploiement](../DEPLOY.md)
 
 ## Licence
 

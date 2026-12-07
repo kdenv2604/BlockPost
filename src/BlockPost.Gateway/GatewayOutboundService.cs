@@ -6,7 +6,7 @@ using BlockPost;
 using BlockPost.Security;
 
 internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, string exchangeSocket,
-    Func<GatewayHybridIdentity> loadIdentity, LearningStore learning, GatewayPeerStore peers,
+    Func<GatewayPqIdentity> loadIdentity, LearningStore learning, GatewayPeerStore peers,
     BlacklistStore blacklist, int maximumConcurrentTunnels, TimeSpan timeout, string helper,
     Func<CancellationToken, CancellationTokenSource?>? enterOutgoing = null)
 {
@@ -106,7 +106,7 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                 using var identity = loadIdentity();
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
                 handshake.CancelAfter(timeout);
-                await using var secure = await GatewayHybridChannel.AuthenticateAsync(carrier.Socket, helper, exchangeSocket,
+                await using var secure = await GatewayPqChannel.AuthenticateAsync(carrier.Socket, helper, exchangeSocket,
                     identity, expected, server: false, handshake.Token);
                 identity.Dispose();
                 if (IsBlocked(secure.PeerIdentity))

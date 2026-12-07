@@ -43,6 +43,13 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) bool {
+	if len(args) != 0 && args[0] == "generate-carrier-cert" {
+		if err := generateCarrierCertificate(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return false
+		}
+		return true
+	}
 	if handled, ok := runInnerProcess(ctx, args); handled {
 		return ok
 	}
@@ -102,9 +109,9 @@ func tlsConfig() *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		MaxVersion: tls.VersionTLS13,
-		// Одна группа исключает переход на обычный ECDHE при рукопожатии.
-		CurvePreferences:       []tls.CurveID{tls.X25519MLKEM768},
-		VerifyConnection:       verifyHybridTLS,
+		// Единственная группа обязательна для внешнего и внутреннего TLS.
+		CurvePreferences:       []tls.CurveID{tls.MLKEM1024},
+		VerifyConnection:       verifyPQTLS,
 		NextProtos:             []string{innerProtocol},
 		SessionTicketsDisabled: true,
 	}
@@ -213,7 +220,7 @@ func unavailable(err error) bool {
 	var application *quic.ApplicationError
 	var version *quic.VersionNegotiationError
 	if errors.As(err, &transport) || errors.As(err, &application) || errors.As(err, &version) ||
-		errors.Is(err, errInvalidInnerCertificate) || errors.Is(err, errInvalidHybridTLS) {
+		errors.Is(err, errInvalidInnerCertificate) || errors.Is(err, errInvalidPQTLS) {
 		return false
 	}
 	// quic-go может вернуть таймаут ожидания пакетов ещё до завершения рукопожатия.
@@ -243,6 +250,7 @@ func serve(ctx context.Context, address, bridge, certPath, keyPath string, outpu
 	if err := validateInnerCertificateChain(certificate.Certificate, time.Now()); err != nil {
 		return err
 	}
+	certificate.SupportedSignatureAlgorithms = []tls.SignatureScheme{tls.MLDSA87}
 	security.Certificates = []tls.Certificate{certificate}
 	packet, err := net.ListenPacket("udp", address)
 	if err != nil {

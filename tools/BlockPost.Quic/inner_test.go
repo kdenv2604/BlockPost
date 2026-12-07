@@ -5,160 +5,125 @@ package main
 
 import (
 	"context"
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
 )
 
-func TestInnerClientCertificate(t *testing.T) {
+const (
+	previousClassicalGroup tls.CurveID = 29
+	previousHybridGroup    tls.CurveID = 4588
+)
+
+func TestCarrierCertificateTrust(t *testing.T) {
+	t.Setenv("BLOCKPOST_PQ_CA_FILE", "")
 	now := time.Now()
-	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const hostname = "gateway.example.test"
+	const ipAddress = "2001:db8::1"
 	leafTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: hostname},
-		DNSNames:     []string{hostname},
-		IPAddresses:  []net.IP{net.ParseIP("2001:db8::1")},
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: hostname},
+		DNSNames: []string{hostname}, IPAddresses: []net.IP{net.ParseIP(ipAddress)},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	selfSigned := testInnerCertificate(t, leafTemplate, leafTemplate, leafKey.Public(), leafKey)
+	leafKey := testPQIdentity(t)
+	selfSigned := testInnerCertificate(t, leafTemplate, leafTemplate, leafKey, leafKey)
 	connection := tls.ConnectionState{
-		Version: tls.VersionTLS13, CurveID: tls.X25519MLKEM768, PeerCertificates: []*x509.Certificate{selfSigned},
+		Version: tls.VersionTLS13, CurveID: tls.MLKEM1024, PeerCertificates: []*x509.Certificate{selfSigned},
 	}
-	client := innerClientTLSConfig(hostname)
-	if err := client.VerifyConnection(connection); err != nil {
-		t.Fatalf("действующий P-384 сертификат отклонён: %v", err)
-	}
-	if err := innerClientTLSConfig("2001:db8::1").VerifyConnection(connection); err != nil {
+	if err := innerClientTLSConfig(ipAddress).VerifyConnection(connection); err != nil {
 		t.Fatalf("сертификат с точным IPv6 SAN отклонён: %v", err)
 	}
-	if err := innerClientTLSConfig("other.example.test").VerifyConnection(connection); !errors.Is(err, errInvalidInnerCertificate) {
-		t.Fatal("принят сертификат с чужим SAN")
+	if err := innerClientTLSConfig(hostname).VerifyConnection(connection); !errors.Is(err, errInvalidInnerCertificate) {
+		t.Fatal("принят недоверенный сертификат на DNS-имя")
 	}
-	if err := validateInnerCertificates(connection.PeerCertificates, hostname, now.Add(2*time.Hour), nil); !errors.Is(err, errInvalidInnerCertificate) {
+	if err := validateCarrierCertificates(connection.PeerCertificates, ipAddress, now.Add(2*time.Hour), nil, true); !errors.Is(err, errInvalidInnerCertificate) {
 		t.Fatal("принят просроченный сертификат")
-	}
-	if err := validateCarrierCertificates(connection.PeerCertificates, hostname, now, x509.NewCertPool(), false); !errors.Is(err, errInvalidInnerCertificate) {
-		t.Fatal("принят недоверенный самоподписанный сертификат при выключенном исключении")
 	}
 	forged := *selfSigned
 	forged.Signature = append([]byte(nil), forged.Signature...)
 	forged.Signature[len(forged.Signature)-1] ^= 1
 	forgedConnection := connection
 	forgedConnection.PeerCertificates = []*x509.Certificate{&forged}
-	if err := client.VerifyConnection(forgedConnection); !errors.Is(err, errInvalidInnerCertificate) {
+	if err := innerClientTLSConfig(ipAddress).VerifyConnection(forgedConnection); !errors.Is(err, errInvalidInnerCertificate) {
 		t.Fatal("принят сертификат с повреждённой подписью")
 	}
 	if err := validateInnerCertificateChain([][]byte{selfSigned.Raw}, now); err != nil {
 		t.Fatalf("действующий сертификат отклонён на стороне сервера: %v", err)
 	}
-	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p256Leaf := testInnerCertificate(t, leafTemplate, leafTemplate, p256Key.Public(), p256Key)
-	if err := validateInnerCertificateChain([][]byte{p256Leaf.Raw}, now); !errors.Is(err, errInvalidInnerCertificate) {
-		t.Fatal("принят листовой сертификат с ключом P-256")
-	}
-	sha256Template := *leafTemplate
-	sha256Template.SignatureAlgorithm = x509.ECDSAWithSHA256
-	sha256Leaf := testInnerCertificate(t, &sha256Template, &sha256Template, leafKey.Public(), leafKey)
-	if err := validateInnerCertificateChain([][]byte{sha256Leaf.Raw}, now); !errors.Is(err, errInvalidInnerCertificate) {
-		t.Fatal("принят листовой сертификат P-384 с подписью SHA-256")
-	}
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rsaLeaf := testInnerCertificate(t, leafTemplate, leafTemplate, rsaKey.Public(), rsaKey)
-	if err := validateInnerCertificateChain([][]byte{rsaLeaf.Raw}, now); !errors.Is(err, errInvalidInnerCertificate) {
-		t.Fatal("сервер принял листовой сертификат с ключом RSA")
-	}
-	rsaConnection := connection
-	rsaConnection.PeerCertificates = []*x509.Certificate{rsaLeaf}
-	if err := client.VerifyConnection(rsaConnection); !errors.Is(err, errInvalidInnerCertificate) {
-		t.Fatal("клиент принял листовой сертификат с ключом RSA")
-	}
 	if unavailable(errors.Join(errInvalidInnerCertificate, context.DeadlineExceeded)) {
-		t.Fatal("отказ проверки ECDSA-сертификата разрешил переход на другой транспорт")
+		t.Fatal("отказ проверки сертификата разрешил переход на другой транспорт")
 	}
 
-	rootKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rootKey := testPQIdentity(t)
 	rootTemplate := &x509.Certificate{
-		SerialNumber:          big.NewInt(2),
-		Subject:               pkix.Name{CommonName: "Test BlockPost CA"},
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		NotBefore:             leafTemplate.NotBefore,
-		NotAfter:              leafTemplate.NotAfter,
-		KeyUsage:              x509.KeyUsageCertSign,
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "Test BlockPost CA"},
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		NotBefore: leafTemplate.NotBefore, NotAfter: leafTemplate.NotAfter,
 	}
-	root := testInnerCertificate(t, rootTemplate, rootTemplate, rootKey.Public(), rootKey)
-	leafFromCA := testInnerCertificate(t, leafTemplate, root, leafKey.Public(), rootKey)
+	root := testInnerCertificate(t, rootTemplate, rootTemplate, rootKey, rootKey)
+	leafFromCA := testInnerCertificate(t, leafTemplate, root, leafKey, rootKey)
 	chain := []*x509.Certificate{leafFromCA, root}
-	if err := validateInnerCertificates(chain, hostname, now, x509.NewCertPool()); !errors.Is(err, errInvalidInnerCertificate) {
+	if err := validateCarrierCertificates(chain, hostname, now, x509.NewCertPool(), false); !errors.Is(err, errInvalidInnerCertificate) {
 		t.Fatal("цепочка принята без доверия к её УЦ")
 	}
-	roots := x509.NewCertPool()
-	roots.AddCert(root)
-	if err := validateInnerCertificates(chain, hostname, now, roots); err != nil {
-		t.Fatalf("доверенная цепочка ECDSA отклонена: %v", err)
+	rootPath := filepath.Join(t.TempDir(), "ml-dsa-roots.pem")
+	if err := writeCarrierPEM(rootPath, 0600, &pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}); err != nil {
+		t.Fatal(err)
 	}
-	rootTemplateP256 := *rootTemplate
-	rootTemplateP256.SignatureAlgorithm = x509.ECDSAWithSHA384
-	p256Root := testInnerCertificate(t, &rootTemplateP256, &rootTemplateP256, p256Key.Public(), p256Key)
-	leafTemplateP384 := *leafTemplate
-	leafTemplateP384.SignatureAlgorithm = x509.ECDSAWithSHA384
-	leafFromP256 := testInnerCertificate(t, &leafTemplateP384, p256Root, leafKey.Public(), p256Key)
-	p256Roots := x509.NewCertPool()
-	p256Roots.AddCert(p256Root)
-	// Корень не обязательно присылает удалённая сторона. Проверяем и построенный путь доверия.
-	if err := validateInnerCertificates([]*x509.Certificate{leafFromP256}, hostname, now, p256Roots); !errors.Is(err, errInvalidInnerCertificate) {
-		t.Fatal("принята цепочка P-384/SHA-384 с ключом P-256 в доверенном корне")
+	t.Setenv("BLOCKPOST_PQ_CA_FILE", rootPath)
+	if err := innerClientTLSConfig(ipAddress).VerifyConnection(connection); !errors.Is(err, errInvalidInnerCertificate) {
+		t.Fatal("недоверенный лист по IP проигнорировал настроенный УЦ")
 	}
-	rsaRoot := testInnerCertificate(t, rootTemplate, rootTemplate, rsaKey.Public(), rsaKey)
-	ecdsaLeafFromRSA := testInnerCertificate(t, leafTemplate, rsaRoot, leafKey.Public(), rsaKey)
-	rsaRoots := x509.NewCertPool()
-	rsaRoots.AddCert(rsaRoot)
-	if err := validateInnerCertificates([]*x509.Certificate{ecdsaLeafFromRSA, rsaRoot}, hostname, now, rsaRoots); !errors.Is(err, errInvalidInnerCertificate) {
-		t.Fatal("принята цепочка ECDSA-листа, подписанного RSA")
+	connection.PeerCertificates = chain
+	if err := innerClientTLSConfig(hostname).VerifyConnection(connection); err != nil {
+		t.Fatalf("доверенная цепочка ML-DSA-87 отклонена: %v", err)
+	}
+	if err := innerClientTLSConfig("other.example.test").VerifyConnection(connection); !errors.Is(err, errInvalidInnerCertificate) {
+		t.Fatal("принят сертификат с чужим SAN")
+	}
+	wrongKey := testMLDSAKey(t, mldsa.MLDSA65())
+	wrongRoot := testInnerCertificate(t, rootTemplate, rootTemplate, wrongKey, wrongKey)
+	wrongLeaf := testInnerCertificate(t, leafTemplate, wrongRoot, leafKey, wrongKey)
+	wrongRoots := x509.NewCertPool()
+	wrongRoots.AddCert(wrongRoot)
+	if err := validateCarrierCertificates([]*x509.Certificate{wrongLeaf}, hostname, now, wrongRoots, false); !errors.Is(err, errInvalidInnerCertificate) {
+		t.Fatal("принят лист с подписью другого набора параметров")
+	}
+	connection.PeerCertificates = append(chain, wrongRoot)
+	if err := innerClientTLSConfig(hostname).VerifyConnection(connection); !errors.Is(err, errInvalidInnerCertificate) {
+		t.Fatal("принят список сертификатов с посторонним набором параметров")
+	}
+	if err := os.WriteFile(rootPath, []byte("  \r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configuredCarrierRoots(); !errors.Is(err, errInvalidInnerCertificate) {
+		t.Fatal("пустой файл доверия принят")
 	}
 }
 
-func TestQUICRequiresHybridTLS(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+func TestQUICRequiresPurePQTLS(t *testing.T) {
+	t.Setenv("BLOCKPOST_PQ_CA_FILE", "")
+	const hostname = "127.0.0.1"
+	certificate, err := selfSignedPQCertificate(hostname, testPQIdentity(t),
+		[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
-	const hostname = "gateway.example.test"
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: hostname}, DNSNames: []string{hostname},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
-	}
-	certificate := testInnerCertificate(t, template, template, key.Public(), key)
 	security := tlsConfig()
-	security.Certificates = []tls.Certificate{{Certificate: [][]byte{certificate.Raw}, PrivateKey: key}}
+	security.Certificates = []tls.Certificate{certificate}
 	listener, err := quic.ListenAddr("127.0.0.1:0", security, quicConfig(true))
 	if err != nil {
 		t.Fatal(err)
@@ -169,23 +134,23 @@ func TestQUICRequiresHybridTLS(t *testing.T) {
 		label string
 		group tls.CurveID
 	}{
-		{"обязательный гибридный обмен", tls.X25519MLKEM768},
-		{"только X25519", tls.X25519},
-		{"другой гибридный обмен", tls.SecP384r1MLKEM1024},
+		{"MLKEM1024", tls.MLKEM1024},
+		{"предыдущая классическая группа", previousClassicalGroup},
+		{"предыдущая гибридная группа", previousHybridGroup},
 	} {
 		t.Run(variant.label, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			client := innerClientTLSConfig(hostname)
 			client.ServerName = hostname
 			client.CurvePreferences = []tls.CurveID{variant.group}
 			connection, err := quic.DialAddr(ctx, listener.Addr().String(), client, quicConfig(false))
-			if variant.group == tls.X25519MLKEM768 {
+			if variant.group == tls.MLKEM1024 {
 				if err != nil {
-					t.Fatalf("гибридное рукопожатие не прошло: %v", err)
+					t.Fatalf("чистое постквантовое рукопожатие не прошло: %v", err)
 				}
 				defer connection.CloseWithError(0, "")
-				if err := verifyHybridTLS(connection.ConnectionState().TLS); err != nil {
+				if err := verifyPQTLS(connection.ConnectionState().TLS); err != nil {
 					t.Fatal(err)
 				}
 				return
@@ -202,19 +167,18 @@ func TestQUICRequiresHybridTLS(t *testing.T) {
 			}
 		})
 	}
-	if unavailable(errors.Join(errInvalidHybridTLS, context.DeadlineExceeded)) {
+	if unavailable(errors.Join(errInvalidPQTLS, context.DeadlineExceeded)) {
 		t.Fatal("недопустимый режим рукопожатия разрешил переход на другой транспорт")
 	}
-	resumed := tls.ConnectionState{Version: tls.VersionTLS13, CurveID: tls.X25519MLKEM768, DidResume: true}
-	if err := verifyHybridTLS(resumed); !errors.Is(err, errInvalidHybridTLS) {
+	resumed := tls.ConnectionState{Version: tls.VersionTLS13, CurveID: tls.MLKEM1024, DidResume: true}
+	if err := verifyPQTLS(resumed); !errors.Is(err, errInvalidPQTLS) {
 		t.Fatal("возобновлённое соединение принято")
 	}
 }
 
-func testInnerCertificate(t *testing.T, template, issuer *x509.Certificate, publicKey crypto.PublicKey,
-	signer crypto.Signer) *x509.Certificate {
+func testInnerCertificate(t *testing.T, template, issuer *x509.Certificate, publicKey, signer *mldsa.PrivateKey) *x509.Certificate {
 	t.Helper()
-	der, err := x509.CreateCertificate(rand.Reader, template, issuer, publicKey, signer)
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, publicKey.Public(), signer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +206,6 @@ func TestInnerSourceHeader(t *testing.T) {
 	}
 	tcp, ok := innerSourceHeader(&net.TCPAddr{IP: net.ParseIP("192.0.2.9")})
 	if !ok || tcp != v4 {
-		t.Fatal("заголовок TCP не совпал с каноническим IPv4 источником")
+		t.Fatal("заголовок TCP не совпал с каноническим IPv4 источника")
 	}
 }

@@ -4,7 +4,7 @@ using BlockPost.Exchange;
 
 internal sealed class GatewayPeerStore(string stateDirectory)
 {
-    private const int Version = 2;
+    private const int Version = 3;
     private const int MaximumPinBytes = 16 * 1024;
     internal const int MaximumReportBytes = 16 * 1024 * 1024;
     private const int MaximumReportPeers = 16384;
@@ -15,7 +15,7 @@ internal sealed class GatewayPeerStore(string stateDirectory)
     private const FileAttributes UnsafeFile = FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device;
 
     // Такой же каталог и формат использует обновление до Private. Они не зависят от редакции Gateway.
-    private readonly string _directory = Path.Combine(Path.GetFullPath(stateDirectory), "gateway-known-peers-v2");
+    private readonly string _directory = Path.Combine(Path.GetFullPath(stateDirectory), "gateway-known-peers-v3");
 
     private sealed record Binding(string Direction, string Endpoint, string Route);
     private sealed record Pin(int Version, Binding Binding, string SigningSpki);

@@ -5,14 +5,10 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -22,7 +18,7 @@ import (
 	"time"
 )
 
-func TestStreamCarrierHybridBoundary(t *testing.T) {
+func TestStreamCarrierPQBoundary(t *testing.T) {
 	for _, variant := range []struct {
 		name, alpn string
 		serve      func(context.Context, net.Listener, string, *tls.Config) error
@@ -45,7 +41,7 @@ func TestStreamCarrierHybridBoundary(t *testing.T) {
 			t.Cleanup(func() { _ = bridge.Close() })
 			address, config := startTestStreamCarrier(t, bridgePath, variant.alpn, variant.serve)
 
-			for _, group := range []tls.CurveID{tls.X25519, tls.SecP384r1MLKEM1024} {
+			for _, group := range []tls.CurveID{previousClassicalGroup, previousHybridGroup} {
 				wrong := config.Clone()
 				wrong.CurvePreferences = []tls.CurveID{group}
 				conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", address, wrong)
@@ -66,18 +62,13 @@ func TestStreamCarrierHybridBoundary(t *testing.T) {
 func startTestStreamCarrier(t *testing.T, bridge, protocol string,
 	serve func(context.Context, net.Listener, string, *tls.Config) error) (string, *tls.Config) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	certificate, err := selfSignedPQCertificate("127.0.0.1", testPQIdentity(t),
+		[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
-	}
-	certificate := testInnerCertificate(t, template, template, key.Public(), key)
 	security := tlsConfig()
-	security.Certificates = []tls.Certificate{{Certificate: [][]byte{certificate.Raw}, PrivateKey: key}}
+	security.Certificates = []tls.Certificate{certificate}
 	security.NextProtos = []string{protocol}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -113,7 +104,7 @@ func checkTCPBridge(t *testing.T, address string, config *tls.Config, bridge *ne
 	}
 	defer peer.Close()
 	_ = peer.SetDeadline(time.Now().Add(4 * time.Second))
-	if err := verifyHybridTLS(peer.ConnectionState()); err != nil {
+	if err := verifyPQTLS(peer.ConnectionState()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.WriteString(peer, "запрос"); err != nil {
@@ -192,7 +183,7 @@ func checkWSSBridge(t *testing.T, address string, config *tls.Config, bridge *ne
 		if err != nil || response.StatusCode != http.StatusForbidden || !strings.Contains(string(page), "<h1>BlockPost</h1>") {
 			t.Fatalf("ожидалась фирменная 403 для %s: %v", path, err)
 		}
-		if err := verifyHybridTLS(*response.TLS); err != nil {
+		if err := verifyPQTLS(*response.TLS); err != nil {
 			t.Fatal(err)
 		}
 	}

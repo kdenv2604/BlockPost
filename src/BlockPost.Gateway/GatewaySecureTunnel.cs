@@ -56,7 +56,7 @@ internal static class GatewaySecureTunnel
             throw new FormatException("Требуется непустой идентификатор маршрута без пробельных и управляющих символов.");
     }
 
-    internal static async Task RelayAsync(GatewayHybridChannel channel, TcpClient socket, TimeSpan timeout,
+    internal static async Task RelayAsync(GatewayPqChannel channel, TcpClient socket, TimeSpan timeout,
         CancellationToken token)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -104,7 +104,7 @@ internal static class GatewaySecureTunnel
 
 internal sealed class GatewaySecureInbound(
     TcpRouteTable routes, GatewayTrustRegistry trust, BlacklistStore blacklist, LearningStore learning,
-    GatewayPeerStore peers, Func<GatewayHybridIdentity> loadIdentity, string helper, string exchangeSocket,
+    GatewayPeerStore peers, Func<GatewayPqIdentity> loadIdentity, string helper, string exchangeSocket,
     Func<DailyConnectionJournal> openJournal, TimeSpan timeout,
     int maximumConcurrentTunnels, Func<CancellationToken, CancellationTokenSource?> enterIncoming)
 {
@@ -172,7 +172,7 @@ internal sealed class GatewaySecureInbound(
             using var identity = loadIdentity();
             journal = openJournal();
             reason = ConnectionRejectionReason.InvalidSignature;
-            await using var secure = await GatewayHybridChannel.AuthenticateAsync(wire, helper, exchangeSocket,
+            await using var secure = await GatewayPqChannel.AuthenticateAsync(wire, helper, exchangeSocket,
                 identity, expectedIdentity: null, server: true, deadline.Token);
             identity.Dispose();
             byte[] publicKey = Convert.FromBase64String(secure.PeerIdentity);
@@ -223,7 +223,7 @@ internal sealed class GatewaySecureInbound(
                 }
                 peers.Remember("incoming", observedIp!, requested, secure.PeerIdentity);
             }
-            journal.Append(occurred, source, ConnectionOutcome.Allowed, null, peer, "blockpost-hybrid-tls13-v2");
+            journal.Append(occurred, source, ConnectionOutcome.Allowed, null, peer, "blockpost-pq-tls13-v3");
             allowed = true;
             await GatewaySecureTunnel.ConfirmRouteAsync(secure.Stream, deadline.Token);
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -242,7 +242,7 @@ internal sealed class GatewaySecureInbound(
                 {
                     journal?.Append(occurred, source, reason == ConnectionRejectionReason.Blocklisted
                         ? ConnectionOutcome.Blocked : ConnectionOutcome.Rejected, reason, peer,
-                        peer is null ? null : "blockpost-hybrid-tls13-v2");
+                        peer is null ? null : "blockpost-pq-tls13-v3");
                 }
                 catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error)) { }
             }

@@ -5,7 +5,9 @@ package main
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -24,44 +26,80 @@ const (
 var errPQTruncated = errors.New("BlockPost TLS transport ended without close_notify")
 
 func runInnerProcess(ctx context.Context, args []string) (handled, ok bool) {
-	if len(args) == 0 || (args[0] != "auth-inner" && args[0] != "identity-public") {
+	if len(args) == 0 {
 		return false, false
 	}
-	publicOnly := args[0] == "identity-public"
-	if publicOnly && len(args) != 1 || !publicOnly &&
-		(len(args) != 3 || (args[1] != "client" && args[1] != "server") || !filepath.IsAbs(args[2])) {
+	switch args[0] {
+	case "identity-generate":
+		if len(args) != 1 {
+			_ = writeStatus(os.Stdout, statusRejected)
+			return true, false
+		}
+		return true, generatePrivatePQIdentity(os.Stdout)
+	case "identity-public":
+		if len(args) == 1 {
+			break
+		}
 		_ = writeStatus(os.Stdout, statusRejected)
 		return true, false
+	case "auth-inner":
+		if len(args) == 3 && (args[1] == "client" || args[1] == "server") && filepath.IsAbs(args[2]) {
+			break
+		}
+		_ = writeStatus(os.Stdout, statusRejected)
+		return true, false
+	default:
+		return false, false
 	}
 
 	// Родитель передаёт секреты через stdin, а путь служебного сокета через argv.
 	// При отмене закрываем вход и прерываем чтение, даже если получена только часть заголовка.
 	stopRead := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
 	defer stopRead()
-	identity, err := readPQIdentity(os.Stdin)
+	key, err := readPQIdentity(os.Stdin)
 	if err != nil {
 		_ = writeStatus(os.Stdout, statusRejected)
-		fmt.Fprintln(os.Stderr, "BlockPost hybrid local identity rejected")
+		fmt.Fprintln(os.Stderr, "BlockPost local ML-DSA-87 identity rejected")
 		return true, false
 	}
-	if publicOnly {
-		return true, writePQProcessIdentity(os.Stdout, identity.publicBytes()) == nil
+	if args[0] == "identity-public" {
+		public, err := encodePQIdentity(key.PublicKey())
+		if err != nil {
+			_ = writeStatus(os.Stdout, statusRejected)
+			return true, false
+		}
+		return true, writePQProcessPayload(os.Stdout, public) == nil
 	}
 
-	authenticated, err := authenticateInnerProcess(ctx, args[2], identity, args[1] == "server", os.Stdin, os.Stdout)
+	authenticated, err := authenticateInnerProcess(ctx, args[2], key, args[1] == "server", os.Stdin, os.Stdout)
 	if err != nil && !authenticated {
 		_ = writeStatus(os.Stdout, statusRejected)
 	}
 	if err != nil && ctx.Err() == nil {
-		fmt.Fprintln(os.Stderr, "BlockPost hybrid channel failed")
+		fmt.Fprintln(os.Stderr, "BlockPost post-quantum channel failed")
 	}
 	return true, err == nil
 }
 
-func authenticateInnerProcess(ctx context.Context, bridge string, identity *pqIdentity, server bool,
+func generatePrivatePQIdentity(output io.Writer) bool {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		_ = writeStatus(output, statusRejected)
+		return false
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		_ = writeStatus(output, statusRejected)
+		return false
+	}
+	defer clear(der)
+	return writePQProcessPayload(output, der) == nil
+}
+
+func authenticateInnerProcess(ctx context.Context, bridge string, key *mldsa.PrivateKey, server bool,
 	input, output *os.File,
 ) (authenticated bool, err error) {
-	config, err := identity.tlsConfig(server)
+	config, err := pqIdentityTLSConfig(key, server)
 	if err != nil {
 		return false, err
 	}
@@ -80,23 +118,25 @@ func authenticateInnerProcess(ctx context.Context, bridge string, identity *pqId
 	} else {
 		channel = tls.Client(strict, config)
 	}
-	peer, err := pqAuthenticate(startup, channel, identity, server)
+	peer, err := pqAuthenticate(startup, channel, server)
 	if err != nil {
 		return false, err
 	}
 	cancel()
-	if err := writePQProcessIdentity(output, peer); err != nil {
+	if err := writePQProcessPayload(output, peer); err != nil {
 		return true, err
 	}
 	return true, relayPQProcess(ctx, channel, input, output, os.Stderr)
 }
 
-func writePQProcessIdentity(output io.Writer, identity []byte) error {
-	frame := make([]byte, 0, 3+len(identity))
-	frame = append(frame, statusReady)
-	frame = binary.BigEndian.AppendUint16(frame, uint16(len(identity)))
-	frame = append(frame, identity...)
-	return writePQFrame(output, frame)
+func writePQProcessPayload(output io.Writer, payload []byte) error {
+	var header [3]byte
+	header[0] = statusReady
+	binary.BigEndian.PutUint16(header[1:], uint16(len(payload)))
+	if err := writePQFrame(output, header[:]); err != nil {
+		return err
+	}
+	return writePQFrame(output, payload)
 }
 
 type pqCiphertextConn struct{ net.Conn }
