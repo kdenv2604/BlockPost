@@ -1,16 +1,22 @@
 # BlockPost Gateway TCP protocol
 
-## Gateway TLS 1.3 profile
+## Gateway 1.3.0 hybrid TLS 1.3 profile
 
-The public Gateway uses mutual TLS 1.3 over WebSocket binary data on QUIC, WSS, or TLS/TCP. The outer QUIC and direct TCP ALPN is `blockpost-inner-stream/1`. Each inner connection authenticates the peers with ECDSA P-256 CertificateVerify and derives fresh traffic keys with ECDHE. Session resumption and early data are disabled for the inner connection.
+The public Gateway uses TLS 1.3 with the sole key-exchange group `X25519MLKEM768` (NamedGroup `0x11ec`) on every outer transport and the inner connection. Each new handshake derives fresh symmetric traffic keys from the hybrid key exchange. Session resumption and early data are disabled in both layers. The outer QUIC and direct TCP ALPN is `blockpost-inner-stream/1`. WSS uses HTTP/1.1 WebSocket Upgrade on `/blockpost/v1/tunnel`. The native helper terminates all three transports and serves the branded browser `403` on the WSS TCP port. [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html) · [NamedGroup registry](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8)
 
-The client sends byte `2`, a 16-bit big-endian UTF-8 length, and the configured route name. The gateway admits the verified identity to that route and answers with byte `2`. The two directions then carry raw TCP bytes inside TLS. A TLS close notification ends one direction and leaves the other available for the response.
+The outer certificate and its verified chain use ECDSA P‑384 and SHA‑384. The name or address in the configured endpoint must match a subject alternative name. TCP and WSS can accept a self-signed certificate for an IP endpoint under the transport validation rules. The inner exchange authenticates the gateway identity separately. [Carrier settings](DEPLOY.md#gateway-listeners)
 
-The client pins the peer SPKI for the configured destination. Local learning can create a pin on an exact route while its window is open. The receiving gateway uses the observed address and route for the incoming pin and applies its local authorization rules. A key mismatch ends the connection. For self-signed IP transports, the outer certificate also requires the IP in SAN. [Quick start](DEPLOY.md#gateway-learning) · [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html)
+The inner connection runs over WebSocket binary data using ALPN `blockpost-inner/2`. Both peers prove possession of their ECDSA P‑384 key through TLS CertificateVerify and their ML‑DSA‑65 key through a separate signed proof after the handshake. The proof covers the signer role, the RFC 9266 TLS exporter for this session, the sender and receiver ECDSA public keys in DER SPKI, and the sender's ML‑DSA‑65 public key. Both proofs are required before the application can open a route. [TLS exporter channel binding](https://www.rfc-editor.org/rfc/rfc9266.html#section-2)
+
+A gateway identity encodes the ASCII tag `BPI2`, a 16-bit big-endian length and the DER SPKI of the ECDSA key, followed by the 1952-byte ML‑DSA‑65 public key. `peerIdentity` is the canonical Base64 encoding of those bytes. The fingerprint is `SHA256:` followed by the full uppercase hexadecimal SHA‑256 of the same bytes. An outgoing pin binds the complete identity to the configured destination and route. An incoming pin binds it to the observed source address and requested route. Local learning can add a pin only on a configured route during an open window. A mismatched identity ends the connection. [Quick start](DEPLOY.md#gateway-learning)
+
+After both identity proofs are verified, the client sends byte `2`, a 16-bit big-endian name length, and the configured route name as UTF‑8 (1–128 bytes). The gateway admits the verified identity to that route and answers with byte `2`. The two directions then carry raw TCP bytes inside TLS. A TLS `close_notify` ends one direction and leaves the other available for the response. The transport sequence QUIC → WSS → TLS/TCP preserves the same policy. TLS, signature and route rejection do not trigger a retry.
+
+Both ends require the new profile. Upgrade an existing installation with `init hybrid`, then configure or re-enroll its new identity. The current Gateway rejects the legacy P‑256 and RSA profiles. [Upgrade procedure](DEPLOY.md#gateway-migration)
 
 ## Legacy profile in Gateway 1.2.5
 
-The sections below describe `blockpost-tcp-v1` for operating or migrating installations of Gateway 1.2.5. The public Gateway in this branch accepts the TLS 1.3 profile above.
+The sections below document `blockpost-tcp-v1` for existing Gateway 1.2.5 installations and the standalone legacy Server source. The historical profile is absent from the shipped Gateway 1.3.0.
 
 ## Transport and framing
 

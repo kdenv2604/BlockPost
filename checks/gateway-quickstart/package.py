@@ -1,4 +1,4 @@
-"""Package and verify the RSA-free public Gateway from already built applications."""
+"""Package and verify BlockPost Gateway Post-Quantum from already built applications."""
 
 import argparse
 import gzip
@@ -88,7 +88,7 @@ def common_files():
     paths.extend((ROOT / "licenses").rglob("*"))
     paths.extend((ROOT / "deploy/gateway").rglob("*"))
     for path in paths:
-        if path.is_file() and path.name != "blockpost-learning.conf.example":
+        if path.is_file() and "nginx" not in path.relative_to(ROOT).parts:
             files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
     return files
 
@@ -149,7 +149,7 @@ def package(version, build, output):
             settings = json.loads(files[prefix + "exchange.json.example"])
             settings["sqliteLibrary"] = "/usr/lib/aarch64-linux-gnu/libsqlite3.so.0.8.6"
             files[prefix + "exchange.json.example"] = (json.dumps(settings, indent=2) + "\n").encode()
-        archive = output / f"BlockPost-Gateway-{version}{suffix}"
+        archive = output / f"BlockPost-Gateway-Post-Quantum-{version}{suffix}"
         write(archive, files)
         checksum = digest(archive.read_bytes())
         (output / (archive.name + ".sha256")).write_text(f"{checksum}  {archive.name}\n", encoding="ascii", newline="\n")

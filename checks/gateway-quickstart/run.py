@@ -5,9 +5,9 @@ import base64
 import hashlib
 import json
 import os
+import signal
 import socket
 import socketserver
-import ssl
 import subprocess
 import tempfile
 import threading
@@ -77,13 +77,12 @@ class Gateway:
         self.directory = directory
         self.launch = [args.dotnet, args.application]
         self.proxy, self.direct, self.wss = ports
-        self.quic_helper = args.quic_helper
-        self.nginx = args.nginx
+        self.helper = args.helper
+        self.use_quic = args.quic
         self.use_wss = args.wss
         self.route = route
         self.authority = f"{route}.example:443"
         self.process = None
-        self.frontend = None
         self.log = directory / "serve.log"
         self.env = {name: value for name, value in os.environ.items()
                     if not name.startswith("BLOCKPOST_") and name not in {"SSL_CERT_FILE", "SSL_CERT_DIR"}}
@@ -92,6 +91,7 @@ class Gateway:
             "DIRECT_CONFIG": "direct.json", "OUTBOUND_CONFIG": "outbound.json",
         }.items()})
         self.env["BLOCKPOST_VAULT_SCOPE"] = f"gateway-quickstart-{directory.name}"
+        self.env["BLOCKPOST_QUIC_HELPER"] = str(self.helper)
         key = directory / "vault.key"
         key.write_bytes(os.urandom(32))
         key.chmod(0o400)
@@ -106,34 +106,32 @@ class Gateway:
             tcpRoutes=[dict(name=route, upstreamHost=HOST, upstreamPort=backend.server_address[1])]))
         certificate = directory / "carrier.pem"
         private_key = directory / "carrier.key"
-        command(args.openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                "-nodes", "-days", "1", "-subj", f"/CN={HOST}", "-addext", f"subjectAltName=IP:{HOST}",
+        command(args.openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:secp384r1",
+                "-sha384", "-nodes", "-days", "1", "-subj", f"/CN={HOST}", "-addext", f"subjectAltName=IP:{HOST}",
                 "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
                 "-addext", "keyUsage=critical,digitalSignature",
                 "-keyout", private_key, "-out", certificate)
         private_key.chmod(0o400)
         self.tls = dict(certificateFile=str(certificate), privateKeyFile=str(private_key))
         self.configure_direct()
-        if os.name == "nt":
-            self.env["BLOCKPOST_WINDOWS_CONFIG"] = str(directory / "windows.json")
-            write_json(directory / "windows.json", dict(wssAddress=f"{HOST}:{self.wss}", **self.tls))
         init = self.call("init").splitlines()
-        assert len(init) == 1 and init[0].startswith("BLOCKPOST_SIGNING_SPKI="), init
-        self.signing_spki = init[0].split("=", 1)[1]
-        digest = hashlib.sha256(base64.b64decode(self.signing_spki, validate=True))
+        assert len(init) == 1 and init[0].startswith("BLOCKPOST_PEER_IDENTITY="), init
+        self.peer_identity = init[0].split("=", 1)[1]
+        identity = base64.b64decode(self.peer_identity, validate=True)
+        assert identity.startswith(b"BPI2") and len(identity) > 1952
+        digest = hashlib.sha256(identity)
         self.fingerprint = "SHA256:" + digest.hexdigest().upper()
 
-    def configure(self, peer, *, signing_spki=None, unknown_route=False):
+    def configure(self, peer, *, peer_identity=None, unknown_route=False):
         entry = dict(authority=peer.authority, route=peer.route)
         if self.use_wss:
             entry["wss"] = f"wss://{HOST}:{peer.wss}/blockpost/v1/tunnel"
-        elif self.quic_helper:
+        elif self.use_quic:
             entry["quic"] = f"quic://{HOST}:{peer.direct}"
-            self.env["BLOCKPOST_QUIC_HELPER"] = str(self.quic_helper)
         else:
             entry["tcp"] = f"tls://{HOST}:{peer.direct}"
-        if signing_spki is not None:
-            entry["signingSpki"] = signing_spki
+        if peer_identity is not None:
+            entry["peerIdentity"] = peer_identity
         routes = [entry]
         if unknown_route:
             routes.append(dict(entry, authority="unknown-remote.example:443", route="unknown-remote"))
@@ -141,8 +139,10 @@ class Gateway:
 
     def configure_direct(self):
         config = dict(self.tls)
-        if self.quic_helper:
-            config.update(quicAddress=f"{HOST}:{self.direct}", quicHelper=str(self.quic_helper))
+        if self.use_wss:
+            config["wssAddress"] = f"{HOST}:{self.wss}"
+        elif self.use_quic:
+            config["quicAddress"] = f"{HOST}:{self.direct}"
         else:
             config["tcpAddress"] = f"{HOST}:{self.direct}"
         write_json(self.directory / "direct.json", config)
@@ -152,100 +152,56 @@ class Gateway:
 
     def report(self):
         report = json.loads(self.call("learning", "fingerprints"))
-        assert report["version"] == 1 and report["localFingerprint"] == self.fingerprint, report
+        assert report["version"] == 2 and report["localFingerprint"] == self.fingerprint, report
         return report
 
     def start(self):
         assert self.process is None
         with self.log.open("w", encoding="utf-8") as output:
             self.process = subprocess.Popen([*self.launch, "serve"], env=self.env,
-                                            stdout=output, stderr=subprocess.STDOUT)
+                                            stdout=output, stderr=subprocess.STDOUT,
+                                            start_new_session=os.name != "nt")
         deadline = time.monotonic() + 30
         while self.process.poll() is None and time.monotonic() < deadline:
             if "BLOCKPOST_GATEWAY_READY" in self.log.read_text(encoding="utf-8"):
-                if self.nginx:
-                    self.start_frontend()
-                if self.use_wss and os.name == "nt":
+                if self.use_wss:
                     self.check_forbidden()
                 return
             time.sleep(0.1)
         raise RuntimeError(f"Gateway {self.directory.name}: {self.log.read_text(encoding='utf-8')}")
 
     def check_forbidden(self):
-        context = ssl.create_default_context(cafile=self.tls["certificateFile"])
-        context.minimum_version = ssl.TLSVersion.TLSv1_3
         for path in ("/", "/blockpost/v1/tunnel"):
-            with socket.create_connection((HOST, self.wss), timeout=5) as raw:
-                with context.wrap_socket(raw, server_hostname=HOST) as wire:
-                    wire.sendall(f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n".encode())
-                    response = b"".join(iter(lambda: wire.recv(8192), b""))
+            request = f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n".encode()
+            result = subprocess.run([self.helper, "dial-wss", f"{HOST}:{self.wss}", HOST],
+                                    input=request, capture_output=True, timeout=12)
+            assert result.returncode == 0 and result.stdout[:1] == b"\x00", result
+            response = result.stdout[1:]
             assert response.split(b"\r\n", 1)[0].split()[1] == b"403"
             assert b"<h1>BlockPost</h1>" in response
 
-    def start_frontend(self):
-        config = self.directory / "nginx.conf"
-        worker_setting = "user root;" if os.geteuid() == 0 else ""
-        config.write_text(f"""
-{worker_setting}
-pid "{self.directory / 'nginx.pid'}";
-error_log stderr warn;
-events {{}}
-http {{
-    access_log off;
-    client_body_temp_path "{self.directory / 'client-body'}";
-    proxy_temp_path "{self.directory / 'proxy'}";
-    fastcgi_temp_path "{self.directory / 'fastcgi'}";
-    uwsgi_temp_path "{self.directory / 'uwsgi'}";
-    scgi_temp_path "{self.directory / 'scgi'}";
-    server {{
-        listen {HOST}:{self.wss} ssl;
-        ssl_certificate "{self.tls['certificateFile']}";
-        ssl_certificate_key "{self.tls['privateKeyFile']}";
-        ssl_protocols TLSv1.3;
-        ssl_session_tickets off;
-        location = /blockpost/v1/tunnel {{
-            proxy_pass http://unix:{self.directory / 'gateway.sock'}:;
-            proxy_http_version 1.1;
-            proxy_set_header Upgrade $http_upgrade;
-            proxy_set_header Connection upgrade;
-            proxy_set_header X-Forwarded-For $remote_addr;
-        }}
-        location / {{ return 403; }}
-    }}
-}}
-""", encoding="utf-8")
-        with (self.directory / "nginx.log").open("w", encoding="utf-8") as output:
-            self.frontend = subprocess.Popen([self.nginx, "-e", "stderr", "-p", self.directory, "-c", config,
-                                              "-g", "daemon off;"],
-                                             stdout=output, stderr=subprocess.STDOUT)
-        deadline = time.monotonic() + 10
-        while self.frontend.poll() is None and time.monotonic() < deadline:
-            try:
-                with socket.create_connection((HOST, self.wss), timeout=1):
-                    return
-            except OSError:
-                time.sleep(0.1)
-        raise RuntimeError((self.directory / "nginx.log").read_text(encoding="utf-8"))
-
     def stop(self):
-        for component in ("frontend", "process"):
-            service = getattr(self, component)
-            if service is None:
-                continue
-            if service.poll() is None:
-                if os.name == "nt":
-                    # The .NET process starts a local Go helper. Windows does not
-                    # signal the helper when the parent process is terminated.
-                    subprocess.run(["taskkill.exe", "/T", "/F", "/PID", str(service.pid)],
-                                   capture_output=True, timeout=8)
-                else:
-                    service.terminate()
-            try:
-                service.wait(timeout=8)
-            except subprocess.TimeoutExpired:
+        service = self.process
+        if service is None:
+            return
+        if service.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill.exe", "/T", "/F", "/PID", str(service.pid)],
+                               capture_output=True, timeout=8)
+            else:
+                service.terminate()
+        try:
+            service.wait(timeout=42)
+        except subprocess.TimeoutExpired:
+            if os.name != "nt":
+                # После принудительной остановки тестового дерева не остаётся процесс с занятым портом.
+                os.killpg(service.pid, signal.SIGKILL)
+            else:
                 service.kill()
-                service.wait(timeout=3)
-            setattr(self, component, None)
+            service.wait(timeout=3)
+            raise RuntimeError("Gateway не завершился штатно после запроса остановки.")
+        finally:
+            self.process = None
 
 
 def exact(stream, length):
@@ -290,7 +246,7 @@ def run(args):
             cleanup.callback(gateway.stop)
         first.configure(second, unknown_route=True)
         second.configure(first)
-        spare.configure(second, signing_spki=second.signing_spki)
+        spare.configure(second, peer_identity=second.peer_identity)
         first.start()
         second.start()
 
@@ -362,11 +318,6 @@ def run(args):
         spare.direct = ports[7]
         spare.wss = ports[8]
         spare.configure_direct()
-        if os.name == "nt":
-            spare.wss = reserve_ports(1)[0]
-            write_json(spare.directory / "windows.json", dict(
-                wssAddress=f"{HOST}:{spare.wss}", certificateFile=str(spare.directory / "carrier.pem"),
-                privateKeyFile=str(spare.directory / "carrier.key")))
         spare.start()
         connect(spare, second.authority, 502)
         assert second.report() == reports[1] and second_backend.requests == requests
@@ -379,10 +330,9 @@ if __name__ == "__main__":
     parser.add_argument("sqlite", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--openssl", default="openssl")
-    parser.add_argument("--quic-helper", type=lambda path: Path(path).resolve(strict=True))
-    parser.add_argument("--wss", action="store_true")
-    parser.add_argument("--nginx", type=lambda path: Path(path).resolve(strict=True))
+    parser.add_argument("--helper", required=True, type=lambda path: Path(path).resolve(strict=True))
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--wss", action="store_true")
+    transport.add_argument("--quic", action="store_true")
     args = parser.parse_args()
-    if args.wss and os.name != "nt" and args.nginx is None:
-        parser.error("--wss on Unix requires --nginx")
     run(args)

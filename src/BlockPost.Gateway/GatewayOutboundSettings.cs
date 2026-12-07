@@ -1,14 +1,15 @@
 using BlockPost.Exchange;
 
 internal sealed record GatewayOutboundRoute(string Authority, string Route, Uri? Quic, Uri? Wss, Uri? Tcp,
-    string? SigningSpki, string? IntroductionFile);
+    string? PeerIdentity);
 
 internal sealed record GatewayOutboundSettings(int ListenPort, IReadOnlyDictionary<string, GatewayOutboundRoute> Routes)
 {
     private sealed record Configuration(int ListenPort, RouteConfiguration[] Routes);
 
     private sealed record RouteConfiguration(string Authority, string Route, string? Quic = null, string? Wss = null,
-        string? Tcp = null, string? SigningSpki = null, string? EncryptionSpki = null, string? IntroductionFile = null);
+        string? Tcp = null, string? PeerIdentity = null, string? SigningSpki = null,
+        string? EncryptionSpki = null, string? IntroductionFile = null);
 
     public static GatewayOutboundSettings Load(string path)
     {
@@ -28,20 +29,16 @@ internal sealed record GatewayOutboundSettings(int ListenPort, IReadOnlyDictiona
             if (quic is null && wss is null && tcp is null)
                 throw new InvalidDataException("Для исходящего маршрута требуется хотя бы один транспорт.");
 
-            if (entry.SigningSpki is { } signingSpki)
-                ValidateSigningKey(signingSpki);
-            var route = new GatewayOutboundRoute(authority, entry.Route, quic, wss, tcp,
-                entry.SigningSpki, entry.IntroductionFile);
+            if (entry.SigningSpki is not null || entry.EncryptionSpki is not null)
+                throw new InvalidDataException("Старые ключи маршрута заменяются парой peerIdentity.");
+            if (entry.PeerIdentity is { } identity)
+                _ = GatewayPeerIdentity.Parse(identity);
+            var route = new GatewayOutboundRoute(authority, entry.Route, quic, wss, tcp, entry.PeerIdentity);
             if (!routes.TryAdd(authority, route))
                 throw new InvalidDataException("Адрес CONNECT повторяется в исходящих маршрутах.");
         }
 
         return new GatewayOutboundSettings(config.ListenPort, routes);
-    }
-
-    public static void ValidateSigningKey(string signingSpki)
-    {
-        using var signer = CompactJose.ImportSignatureKey(ReadSpki(signingSpki, 128));
     }
 
     private static Uri? ReadEndpoint(string? value, string scheme, string routePath)
@@ -61,13 +58,4 @@ internal sealed record GatewayOutboundSettings(int ListenPort, IReadOnlyDictiona
         return new Uri(prefix + normalized + routePath, UriKind.Absolute);
     }
 
-    private static byte[] ReadSpki(string value, int maximumLength)
-    {
-        if (value is not { Length: > 0 } || value.Length > maximumLength)
-            throw new FormatException("Недопустимый размер открытого ключа партнёра.");
-        byte[] bytes = Convert.FromBase64String(value);
-        if (Convert.ToBase64String(bytes) != value)
-            throw new FormatException("Требуется открытый ключ партнёра в каноническом Base64.");
-        return bytes;
-    }
 }

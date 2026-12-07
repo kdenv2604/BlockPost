@@ -56,10 +56,11 @@ def initialize_gateway():
         BLOCKPOST_VAULT_DB=str(STATE / "keys.sqlite"),
         BLOCKPOST_VAULT_KEY_FILE=str(vault_key),
         BLOCKPOST_VAULT_SCOPE="blockpost-compose-demo",
+        BLOCKPOST_QUIC_HELPER="/app/BlockPost.Quic",
     )
     output = subprocess.check_output([*GATEWAY, "init"], text=True, timeout=30)
     values = dict(line.split("=", 1) for line in output.splitlines())
-    return {"signingSpki": values["BLOCKPOST_SIGNING_SPKI"]}
+    return {"peerIdentity": values["BLOCKPOST_PEER_IDENTITY"]}
 
 
 def wait_for_peer():
@@ -89,16 +90,17 @@ def receiver_certificate():
         ca_key = temporary / "ca.key"
         request = temporary / "receiver.csr"
         extensions = temporary / "server.ext"
-        extensions.write_text("subjectAltName=DNS:gateway-b\nextendedKeyUsage=serverAuth\n",
+        extensions.write_text("subjectAltName=DNS:gateway-b\nbasicConstraints=critical,CA:FALSE\n"
+                              "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n",
                               encoding="ascii")
         for arguments in (
-            ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-             "-noenc", "-days", "1", "-subj", "/CN=BlockPost Compose demo CA",
+            ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:secp384r1",
+             "-sha384", "-noenc", "-days", "1", "-subj", "/CN=BlockPost Compose demo CA",
              "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", ca_key, "-out", new_ca],
-            ["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-             "-noenc", "-subj", "/CN=gateway-b", "-keyout", new_private_key, "-out", request],
+            ["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:secp384r1",
+             "-sha384", "-noenc", "-subj", "/CN=gateway-b", "-keyout", new_private_key, "-out", request],
             ["x509", "-req", "-in", request, "-CA", new_ca, "-CAkey", ca_key,
-             "-set_serial", "1", "-days", "1", "-extfile", extensions, "-out", new_certificate],
+             "-sha384", "-set_serial", "1", "-days", "1", "-extfile", extensions, "-out", new_certificate],
         ):
             subprocess.run(["openssl", *arguments], check=True, stdout=subprocess.DEVNULL, timeout=10)
         certificate.unlink(missing_ok=True)
@@ -129,7 +131,7 @@ def run_receiver(keys):
     write_json(OWN_KEYS, {**keys, "tlsCa": ca.read_text(encoding="ascii")})
     peer = wait_for_peer()
     write_json(STATE / "trust.json", [{
-        "signingSpki": peer["signingSpki"], "role": "gateway", "origins": [],
+        "peerIdentity": peer["peerIdentity"], "role": "gateway", "origins": [],
         "name": "gateway-a", "tcpRoutes": [ROUTE],
     }])
     direct = STATE / "direct.json"
@@ -161,7 +163,7 @@ def run_sender(keys):
     outbound = STATE / "outbound.json"
     write_json(outbound, {"listenPort": 18448, "routes": [{
         "authority": "service.blockpost.test:8080", "route": ROUTE, "tcp": "tls://gateway-b:8443",
-        "signingSpki": peer["signingSpki"],
+        "peerIdentity": peer["peerIdentity"],
     }]})
     os.environ.update(BLOCKPOST_OUTBOUND_CONFIG=str(outbound), SSL_CERT_FILE=str(ca))
     os.execvp(GATEWAY[0], [*GATEWAY, "serve"])

@@ -1,5 +1,6 @@
 {
   "tcpAddress": "0.0.0.0:8444",
+  "wssAddress": "0.0.0.0:443",
   "quicAddress": "0.0.0.0:443",
   "certificateFile": "C:\\ProgramData\\BlockPost\\tls\\fullchain.pem",
   "privateKeyFile": "C:\\ProgramData\\BlockPost\\tls\\privkey.pem",

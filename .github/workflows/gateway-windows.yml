@@ -56,9 +56,10 @@ jobs:
           $env:Path = "$env:ProgramFiles\Git\usr\bin;$env:Path"
           $app = "$env:RUNNER_TEMP\gateway\BlockPost.Gateway.dll"
           $sqlite = "$env:SystemRoot\System32\winsqlite3.dll"
-          python -u checks/gateway-quickstart/run.py $app $sqlite
+          $helper = "$env:RUNNER_TEMP\BlockPost.Quic.exe"
+          python -u checks/gateway-quickstart/run.py $app $sqlite --helper $helper
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -u checks/gateway-quickstart/run.py $app $sqlite --wss
+          python -u checks/gateway-quickstart/run.py $app $sqlite --helper $helper --wss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -u checks/gateway-quickstart/run.py $app $sqlite --quic-helper "$env:RUNNER_TEMP\BlockPost.Quic.exe"
+          python -u checks/gateway-quickstart/run.py $app $sqlite --helper $helper --quic
           exit $LASTEXITCODE

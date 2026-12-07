@@ -4,11 +4,11 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using BlockPost;
 using BlockPost.Audit;
 using BlockPost.Exchange;
+using BlockPost.Security;
 
 internal static class GatewaySecureTunnel
 {
@@ -56,7 +56,7 @@ internal static class GatewaySecureTunnel
             throw new FormatException("Требуется непустой идентификатор маршрута без пробельных и управляющих символов.");
     }
 
-    internal static async Task RelayAsync(GatewayTlsChannel channel, TcpClient socket, CancellationToken token)
+    internal static async Task RelayAsync(GatewayHybridChannel channel, TcpClient socket, CancellationToken token)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         Stream local = socket.GetStream();
@@ -65,8 +65,14 @@ internal static class GatewaySecureTunnel
         Task fromPeer = ReceiveAsync();
         try
         {
-            await await Task.WhenAny(toPeer, fromPeer);
-            await Task.WhenAll(toPeer, fromPeer);
+            await (await Task.WhenAny(toPeer, fromPeer).WaitAsync(lifetime.Token));
+            await Task.WhenAll(toPeer, fromPeer).WaitAsync(lifetime.Token);
+        }
+        catch
+        {
+            // Закрытие помощника прерывает чтение анонимного канала даже при отмене на Windows.
+            channel.Abort();
+            throw;
         }
         finally
         {
@@ -78,7 +84,7 @@ internal static class GatewaySecureTunnel
         async Task SendAsync()
         {
             await local.CopyToAsync(channel.Stream, lifetime.Token);
-            await channel.Stream.ShutdownAsync().WaitAsync(lifetime.Token);
+            await channel.ShutdownWriteAsync().AsTask().WaitAsync(lifetime.Token);
         }
 
         async Task ReceiveAsync()
@@ -96,7 +102,8 @@ internal static class GatewaySecureTunnel
 
 internal sealed class GatewaySecureInbound(
     TcpRouteTable routes, GatewayTrustRegistry trust, BlacklistStore blacklist, LearningStore learning,
-    GatewayPeerStore peers, Func<X509Certificate2> localCertificate, Func<DailyConnectionJournal> openJournal, TimeSpan timeout,
+    GatewayPeerStore peers, Func<GatewayHybridIdentity> loadIdentity, string helper, string exchangeSocket,
+    Func<DailyConnectionJournal> openJournal, TimeSpan timeout,
     int maximumConcurrentTunnels, Func<CancellationToken, CancellationTokenSource?> enterIncoming)
 {
     private readonly SemaphoreSlim _connections = new(maximumConcurrentTunnels, maximumConcurrentTunnels);
@@ -156,11 +163,13 @@ internal sealed class GatewaySecureInbound(
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             deadline.CancelAfter(timeout);
-            using var certificate = localCertificate();
+            using var identity = loadIdentity();
             journal = openJournal();
             reason = ConnectionRejectionReason.InvalidSignature;
-            await using var secure = await GatewayTlsChannel.AcceptAsync(wire, certificate, deadline.Token);
-            byte[] publicKey = Convert.FromBase64String(secure.PeerSigningSpki);
+            await using var secure = await GatewayHybridChannel.AuthenticateAsync(wire, helper, exchangeSocket,
+                identity, expectedIdentity: null, server: true, deadline.Token);
+            identity.Dispose();
+            byte[] publicKey = Convert.FromBase64String(secure.PeerIdentity);
             string fingerprint = "SHA256:" + Convert.ToHexString(SHA256.HashData(publicKey));
             var trusted = trust.Find(CompactJose.GetKeyId(publicKey));
             peer = new VerifiedConnectionPeer(fingerprint, ConnectionPeerRole.Gateway, trusted?.Name);
@@ -179,7 +188,7 @@ internal sealed class GatewaySecureInbound(
             string? pinned = observedIp is null ? null : peers.Find("incoming", observedIp, requested);
             // Смена ключа по уже известному адресу требует отдельного решения оператора.
             reason = ConnectionRejectionReason.InvalidSignature;
-            if (pinned is not null && pinned != secure.PeerSigningSpki)
+            if (pinned is not null && pinned != secure.PeerIdentity)
                 return;
             reason = ConnectionRejectionReason.AccessDenied;
             if (trusted is not null && (trusted.Role != PeerRoleNames.Gateway ||
@@ -206,9 +215,9 @@ internal sealed class GatewaySecureInbound(
                     reason = ConnectionRejectionReason.AccessDenied;
                     return;
                 }
-                peers.Remember("incoming", observedIp!, requested, secure.PeerSigningSpki);
+                peers.Remember("incoming", observedIp!, requested, secure.PeerIdentity);
             }
-            journal.Append(occurred, source, ConnectionOutcome.Allowed, null, peer, "blockpost-tls13-v2");
+            journal.Append(occurred, source, ConnectionOutcome.Allowed, null, peer, "blockpost-hybrid-tls13-v2");
             allowed = true;
             await GatewaySecureTunnel.ConfirmRouteAsync(secure.Stream, deadline.Token);
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -227,7 +236,7 @@ internal sealed class GatewaySecureInbound(
                 {
                     journal?.Append(occurred, source, reason == ConnectionRejectionReason.Blocklisted
                         ? ConnectionOutcome.Blocked : ConnectionOutcome.Rejected, reason, peer,
-                        peer is null ? null : "blockpost-tls13-v2");
+                        peer is null ? null : "blockpost-hybrid-tls13-v2");
                 }
                 catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error)) { }
             }

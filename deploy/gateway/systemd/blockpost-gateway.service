@@ -1,5 +1,5 @@
 [Unit]
-Description=BlockPost Gateway
+Description=BlockPost Gateway Post-Quantum
 After=network.target
 
 [Service]

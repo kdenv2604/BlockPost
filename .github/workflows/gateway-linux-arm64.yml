@@ -35,7 +35,7 @@ jobs:
       - name: Install native test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsqlite3-0 nginx openssl
+          sudo apt-get install -y --no-install-recommends libsqlite3-0 openssl
 
       - name: Build and verify all three transports on native ARM64
         run: |
@@ -47,6 +47,6 @@ jobs:
           sqlite=$(ldconfig -p | awk '$1 == "libsqlite3.so.0" { path = $NF } END { print path }')
           sqlite=$(realpath -e -- "$sqlite")
           app="$RUNNER_TEMP/gateway/BlockPost.Gateway.dll"
-          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite"
-          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --wss --nginx "$(command -v nginx)"
-          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --quic-helper "$RUNNER_TEMP/BlockPost.Quic"
+          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic"
+          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --wss
+          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --quic

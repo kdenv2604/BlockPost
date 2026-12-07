@@ -2,7 +2,7 @@
 
 Выполните `uname -m` и скачайте архив выпуска для своей архитектуры. Каждый архив содержит нативный помощник QUIC.
 
-| `uname -m` | Архив | Помощник QUIC в архиве |
+| `uname -m` | Архив | Нативный помощник в архиве |
 |---|---|---|
 | `amd64` | `*-freebsd-x64.tar.gz` | `app/quic/freebsd-x64/BlockPost.Quic` |
 | `arm64` | `*-freebsd-arm64.tar.gz` | `app/quic/freebsd-arm64/BlockPost.Quic` |
@@ -13,8 +13,6 @@
 Архив Gateway использует установленную на сервере среду выполнения. Подберите нативный порт .NET 10 для вашей архитектуры и выпуска FreeBSD. Установите библиотеки и данные ICU, а также SQLite 3.37 или новее с поддержкой мьютексов. [Порт .NET для FreeBSD](https://freebsdfoundation.org/project/net-dotnet-port/) · [`lang/dotnet` в дереве портов FreeBSD](https://cgit.freebsd.org/ports/tree/lang/dotnet)
 
 Проверьте среды командой `dotnet --list-runtimes` из того же `dotnet`, которым будет запускаться служба. В выводе должны быть обе записи `Microsoft.NETCore.App 10.0.x` и `Microsoft.AspNetCore.App 10.0.x`.
-
-Для проверки на FreeBSD 14.5 amd64 использовались нативный .NET Core Runtime 10.0.15, ASP.NET Core Runtime 10.0.14 и ICU с данными локалей.
 
 ## Установить файлы и задать маршруты
 
@@ -32,7 +30,9 @@ install -d -m 0750 -o blockpost -g blockpost /var/run/blockpost-gateway
 
 Скопируйте примеры `exchange.json`, `trust.json`, `direct.json` и `outbound.json` из `deploy/gateway`, уберите `.example` и подставьте свои пути. `exchange.json` должен указывать на `/var/run/blockpost-gateway/tunnel.sock`, путь `/var/db/blockpost-gateway/exchange.sqlite` и физический файл библиотеки SQLite. Для получения пути выполните `realpath /usr/local/lib/libsqlite3.so.0`. Выберите порт сервиса, который слушает локально. В `trust.json` добавьте доверенных партнёров или сохраните `[]`, если будете знакомить шлюзы в режиме обучения.
 
-Для QUIC укажите в `direct.json` абсолютный путь к помощнику для своей архитектуры. Например, на FreeBSD x64 это `/usr/local/libexec/blockpost-gateway/quic/freebsd-x64/BlockPost.Quic`. Для узла только с исходящим QUIC можно указать этот путь в `BLOCKPOST_QUIC_HELPER`. Помощник должен сохранять режим `0755`. Для входов QUIC и TLS/TCP используйте PEM-сертификат и ключ, доступный владельцу службы с режимом `0400` или `0600`. Для WSS примените пример nginx из `deploy/gateway/nginx` и замените `/run/blockpost-gateway/` на `/var/run/blockpost-gateway/`. Рабочему пользователю nginx дайте доступ к каталогу и сокету через группу `blockpost`. Перед применением запустите `nginx -t`.
+Нативный помощник нужен для QUIC, WSS, TLS/TCP и внутреннего TLS. Gateway находит его в каталоге `quic` внутри приложения по архитектуре процесса. Для нестандартного каталога задайте абсолютный путь в `quicHelper` или `BLOCKPOST_QUIC_HELPER`. Например, на FreeBSD x64 это `/usr/local/libexec/blockpost-gateway/quic/freebsd-x64/BlockPost.Quic`. Сохраните режим `0755`.
+
+Для всех внешних входов укажите PEM-цепочку ECDSA P‑384/SHA‑384 и ключ с режимом `0400` или `0600`, доступный владельцу службы. `wssAddress` задаёт HTTPS-порт фирменной страницы 403 и WSS. `tcpAddress` задаёт отдельный TCP-порт, `quicAddress` — UDP-порт. Для непривилегированной службы подходят, например, TCP и UDP 9443 и прямой TCP 8444. При публикации на 443 перенаправляйте трафик на уровне TCP и UDP, оставляя TLS на Gateway.
 
 ## Инициализировать и запустить
 
@@ -70,4 +70,4 @@ gateway serve
 
 ## Проверить обмен
 
-Выполните `gateway direction status`, затем проверьте CONNECT с разрешённым назначением. При `gateway direction incoming off` действующий входящий туннель должен сразу закрыться. Исходящее направление продолжит работать. Для знакомства выполните `gateway learning enable 2m` на обоих шлюзах и подключитесь по существующему маршруту. После подключения закройте окно и сверьте отпечатки по общей инструкции. [Обучение, CONNECT и управление направлениями](DEPLOY.md#gateway-learning)
+Выполните `gateway direction status`, затем проверьте CONNECT с разрешённым назначением и HTTPS-ответ `403` на порту WSS с клиента, поддерживающего X25519MLKEM768. При `gateway direction incoming off` действующий входящий туннель должен сразу закрыться. Исходящее направление продолжит работать. Для знакомства выполните `gateway learning enable 2m` на обоих шлюзах и подключитесь по существующему маршруту. После подключения закройте окно и сверьте полные отпечатки пары. Для перехода с прежней версии сначала выполните `gateway init hybrid`. [Обучение, CONNECT и управление направлениями](DEPLOY.md#gateway-learning) · [Переход с прежнего профиля](DEPLOY.md#gateway-migration)

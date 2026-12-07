@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Reflection;
-using System.Security.Cryptography.X509Certificates;
 using BlockPost;
 using BlockPost.Administration;
 using BlockPost.Exchange;
@@ -16,11 +15,11 @@ try
         return 0;
     }
 
-    if (args is not (["init"] or ["serve"] or ["learning", "status" or "disable" or "fingerprints"] or
+    if (args is not (["init"] or ["init", "hybrid"] or ["serve"] or ["learning", "status" or "disable" or "fingerprints"] or
         ["learning", "enable" or "compare", _] or ["direction", "status"] or
         ["direction", "incoming" or "outgoing", "on" or "off"]))
     {
-        Console.Error.WriteLine("Usage: BlockPost.Gateway.dll init | serve | --version | learning status | learning disable | learning enable <duration> | learning fingerprints | learning compare <peer.json>");
+        Console.Error.WriteLine("Usage: BlockPost.Gateway.dll init [hybrid] | serve | --version | learning status | learning disable | learning enable <duration> | learning fingerprints | learning compare <peer.json>");
         Console.Error.WriteLine("       BlockPost.Gateway.dll direction status | direction <incoming|outgoing> <on|off>");
         return 2;
     }
@@ -34,8 +33,9 @@ try
         throw new InvalidDataException("An absolute socketPath and explicitly configured loopback TCP routes are required.");
     var windowsConfig = OperatingSystem.IsWindows() ? OptionalAbsolutePath("BLOCKPOST_WINDOWS_CONFIG") : null;
     var windowsSettings = windowsConfig is null ? null : GatewayWindowsSettings.Load(windowsConfig);
-    if (args is ["serve"] && OperatingSystem.IsWindows() && windowsSettings is null)
-        throw new InvalidDataException("Set BLOCKPOST_WINDOWS_CONFIG to the Windows TLS listener configuration.");
+    var directPath = OptionalAbsolutePath("BLOCKPOST_DIRECT_CONFIG");
+    var direct = directPath is null ? null : GatewayDirectSettings.Load(directPath);
+    string helper = OptionalAbsolutePath("BLOCKPOST_QUIC_HELPER") ?? direct?.QuicHelper ?? GatewayHybridChannel.DefaultHelper();
     var controlPath = GatewayDirectionControl.SocketPath(socketPath);
     if (args[0] == "direction")
     {
@@ -44,7 +44,7 @@ try
         return 0;
     }
 
-    var keys = new GatewaySigningIdentityStore(RequiredAbsolutePath("BLOCKPOST_VAULT_DB"), settings.SqliteLibrary,
+    var keys = new GatewayHybridIdentityStore(RequiredAbsolutePath("BLOCKPOST_VAULT_DB"), settings.SqliteLibrary,
         RequiredAbsolutePath("BLOCKPOST_VAULT_KEY_FILE"), RequiredSetting("BLOCKPOST_VAULT_SCOPE"));
     var stateDirectory = Path.GetDirectoryName(Path.GetFullPath(settings.DatabaseFile))!;
     var state = new GatewayState(stateDirectory, keys);
@@ -57,40 +57,53 @@ try
         BlacklistStore.OpenExistingExternal(settings.DatabaseFile, settings.SqliteLibrary).OpenReplayStore(installationId);
     }
 
-    if (args is ["init"])
+    if (args is ["init"] or ["init", "hybrid"])
     {
         // Provisioning is an explicit operator action. The service startup below only reads state.
         using var operation = state.LockProvisioning();
-        var startup = state.Gate.GetStartupStatus(ValidateInstallation);
-        if (startup.Mode == InstallationStartupMode.RecoveryRequired)
-            throw new InstallationStateException(startup.Failure ?? InstallationFailure.StateValidationFailed,
-                "The installation requires recovery.");
-
-        if (startup.Mode != InstallationStartupMode.Ready)
+        if (args.Length == 2)
         {
-            Guid? preparingId = null;
-            try
-            {
-                preparingId = startup.Mode == InstallationStartupMode.SetupRequired
-                    ? state.Gate.PrepareNew()
-                    : state.Gate.ResumeSetup();
-            }
-            catch (InstallationStateException error) when (error.Code == InstallationFailure.SetupIncomplete)
-            {
-                // The data record is already ready. Finish validating the host record without replacing keys.
-            }
+            // Старая установка подтверждается по карточке и журналу повторов. Её закрытый
+            // ключ не читается. Новый допуск соседей откроет оператор после обновления узлов.
+            var oldBlacklist = BlacklistStore.OpenExistingExternal(settings.DatabaseFile, settings.SqliteLibrary);
+            var existing = state.Gate.OpenExisting((_, id) => oldBlacklist.OpenReplayStore(id));
+            oldBlacklist.OpenLearningStore(existing).Disable();
+            using var migrated = keys.CreateOrLoad();
+        }
+        else
+        {
+            var startup = state.Gate.GetStartupStatus(ValidateInstallation);
+            if (startup.Mode == InstallationStartupMode.RecoveryRequired)
+                throw new InstallationStateException(startup.Failure ?? InstallationFailure.StateValidationFailed,
+                    "The installation requires recovery or explicit hybrid identity initialization.");
 
-            if (preparingId is { } id)
+            if (startup.Mode != InstallationStartupMode.Ready)
             {
-                using var provisioned = keys.CreateOrLoad();
-                BlacklistStore.OpenExternal(settings.DatabaseFile, settings.SqliteLibrary)
-                    .OpenReplayStore(id, initialize: true);
+                Guid? preparingId = null;
+                try
+                {
+                    preparingId = startup.Mode == InstallationStartupMode.SetupRequired
+                        ? state.Gate.PrepareNew()
+                        : state.Gate.ResumeSetup();
+                }
+                catch (InstallationStateException error) when (error.Code == InstallationFailure.SetupIncomplete)
+                {
+                    // Данные уже готовы. Завершаем проверку карточки без замены ключей.
+                }
+
+                if (preparingId is { } id)
+                {
+                    using var provisioned = keys.CreateOrLoad();
+                    BlacklistStore.OpenExternal(settings.DatabaseFile, settings.SqliteLibrary)
+                        .OpenReplayStore(id, initialize: true);
+                }
+                state.Gate.CompleteSetup(ValidateInstallation);
             }
-            state.Gate.CompleteSetup(ValidateInstallation);
         }
 
         using var configured = keys.Load();
-        Console.WriteLine($"BLOCKPOST_SIGNING_SPKI={Convert.ToBase64String(configured.ExportSubjectPublicKeyInfo())}");
+        using var identityTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
+        Console.WriteLine($"BLOCKPOST_PEER_IDENTITY={await GatewayHybridChannel.ReadPublicIdentityAsync(helper, configured, identityTimeout.Token)}");
         return 0;
     }
 
@@ -102,8 +115,9 @@ try
     {
         if (args[1] is "fingerprints" or "compare")
         {
-            using var signing = keys.Load();
-            string publicKey = Convert.ToBase64String(signing.ExportSubjectPublicKeyInfo());
+            using var identity = keys.Load();
+            using var identityTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
+            string publicKey = await GatewayHybridChannel.ReadPublicIdentityAsync(helper, identity, identityTimeout.Token);
             Console.WriteLine(args is ["learning", "compare", var peerFile]
                 ? peers.Compare(publicKey, ReadPeerReport(peerFile))
                 : peers.Report(publicKey));
@@ -120,37 +134,31 @@ try
         return 0;
     }
 
-    var trust = new GatewayTrustRegistry(settings.TrustFile, httpRoutes, routes, learning: learning);
+    var trust = new GatewayTrustRegistry(settings.TrustFile, httpRoutes, routes, validateIdentity: GatewayPeerIdentity.Parse);
     using var directions = new GatewayDirectionControl(stateDirectory);
     var transportTimeout = TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds);
-    X509Certificate2 CreateIdentityCertificate()
+    GatewayHybridIdentity LoadIdentity()
     {
         if (state.Gate.OpenExisting(ValidateInstallation) != readyId)
             throw new InvalidOperationException("The installation changed while the Gateway was running.");
-        using var signing = keys.Load();
-        return GatewayTlsChannel.CreateCertificate(signing);
+        return keys.Load();
     }
 
-    var tunnel = new GatewaySecureInbound(routes, trust, blacklist, learning, peers, CreateIdentityCertificate, state.OpenJournal,
-        transportTimeout, settings.MaximumConcurrentTunnels, directions.EnterIncoming);
-    var directPath = OptionalAbsolutePath("BLOCKPOST_DIRECT_CONFIG");
-    var direct = directPath is null ? null : GatewayDirectSettings.Load(directPath);
+    var tunnel = new GatewaySecureInbound(routes, trust, blacklist, learning, peers, LoadIdentity, helper, socketPath,
+        state.OpenJournal, transportTimeout, settings.MaximumConcurrentTunnels, directions.EnterIncoming);
     var outboundPath = OptionalAbsolutePath("BLOCKPOST_OUTBOUND_CONFIG");
     var outbound = outboundPath is null ? null : new GatewayOutboundService(GatewayOutboundSettings.Load(outboundPath),
-        stateDirectory, CreateIdentityCertificate, learning, peers, blacklist,
-        settings.MaximumConcurrentTunnels, transportTimeout, OptionalAbsolutePath("BLOCKPOST_QUIC_HELPER") ?? direct?.QuicHelper,
+        socketPath, LoadIdentity, learning, peers, blacklist, settings.MaximumConcurrentTunnels, transportTimeout, helper,
         enterOutgoing: directions.EnterOutgoing);
 
-    using var windowsHost = windowsSettings is null ? null : new GatewayWindowsHost(windowsSettings);
-    var builder = windowsHost?.CreateExchangeBuilder() ?? LocalAdministrationHost.CreateBuilder(socketPath);
+    using var localHttp = new GatewayLocalHttp(socketPath);
+    var builder = localHttp.CreateBuilder();
     builder.Logging.ClearProviders();
-    if (windowsHost is not null)
+    if (OperatingSystem.IsWindows())
         builder.Services.AddWindowsService(options => options.ServiceName = "BlockPostGateway");
     await using var exchange = builder.Build();
     exchange.UseWebSockets();
-    exchange.MapGet("/blockpost/v1/tunnel", RunTunnelAsync);
-    if (windowsHost is not null)
-        exchange.MapFallback("{**path}", GatewayWindowsHost.WriteForbiddenAsync);
+    exchange.MapGet("/blockpost/v1/tunnel", tunnel.RunAsync);
     await using var control = directions.BuildHost(controlPath);
     await exchange.StartAsync();
     await control.StartAsync();
@@ -158,10 +166,10 @@ try
     var transports = new List<Task>();
     try
     {
-        if (direct is not null)
+        if (direct is not null || windowsSettings is not null)
         {
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            transports.Add(GatewayDirectService.RunAsync(direct, socketPath, tunnel,
+            transports.Add(GatewayDirectService.RunAsync(direct, windowsSettings, helper, socketPath, localHttp.SocketPath, tunnel,
                 settings.MaximumConcurrentTunnels, transportTimeout, ready, stopping.Token));
             await ready.Task;
         }
@@ -183,13 +191,6 @@ try
         await Task.WhenAll(transports);
     }
     return 0;
-
-    Task RunTunnelAsync(HttpContext context)
-    {
-        if (windowsHost is null || context.WebSockets.IsWebSocketRequest)
-            return tunnel.RunAsync(context);
-        return GatewayWindowsHost.WriteForbiddenAsync(context);
-    }
 
 }
 catch (Exception error) when (error is not OutOfMemoryException)

@@ -1,14 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Net.Security;
-using System.Net.Sockets;
+using System.Net;
 using System.Net.WebSockets;
 using System.Security.Authentication;
 
 internal static class GatewayOutboundTransport
 {
-    private static readonly SslApplicationProtocol StreamProtocol = new("blockpost-inner-stream/1");
-
     public static async Task<WebSocket> ConnectAsync(Uri? quic, Uri? wss, Uri? tcp, string? quicHelper,
         TimeSpan perTransportTimeout, CancellationToken stopping)
     {
@@ -17,8 +14,8 @@ internal static class GatewayOutboundTransport
         RequireEndpoint(tcp, "tls", "");
         if (quic is null && wss is null && tcp is null)
             throw new ArgumentException("At least one outbound transport endpoint is required.");
-        if (quic is not null && quicHelper is not null && !Path.IsPathFullyQualified(quicHelper))
-            throw new ArgumentException("The QUIC helper path must be absolute.", nameof(quicHelper));
+        if (quicHelper is not null && !Path.IsPathFullyQualified(quicHelper))
+            throw new ArgumentException("The transport helper path must be absolute.", nameof(quicHelper));
         if (perTransportTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(perTransportTimeout));
 
@@ -54,19 +51,34 @@ internal static class GatewayOutboundTransport
         throw new IOException("No configured outbound transport is reachable.", lastFailure);
     }
 
-    private static Task<WebSocket> ConnectOneAsync(Uri endpoint, string? quicHelper, CancellationToken token) =>
-        endpoint.Scheme switch
+    private static async Task<WebSocket> ConnectOneAsync(Uri endpoint, string? quicHelper, CancellationToken token)
+    {
+        string command = endpoint.Scheme switch
         {
-            "quic" => ConnectQuicAsync(endpoint, quicHelper, token),
-            "wss" => ConnectWssAsync(endpoint, token),
-            "tls" => ConnectTcpAsync(endpoint, token),
+            "quic" => "dial-inner",
+            "wss" => "dial-wss",
+            "tls" => "dial-tcp",
             _ => throw new InvalidOperationException("Unknown outbound transport.")
         };
+        var stream = await OpenCarrierAsync(endpoint, quicHelper, command, token);
+        try
+        {
+            return endpoint.Scheme == "wss"
+                ? await UpgradeWebSocketAsync(endpoint, stream, token)
+                : CreateStreamWebSocket(stream);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
 
-    private static async Task<WebSocket> ConnectQuicAsync(Uri endpoint, string? helper, CancellationToken token)
+    private static async Task<QuicPipeStream> OpenCarrierAsync(Uri endpoint, string? helper, string command,
+        CancellationToken token)
     {
         if (helper is null)
-            throw new TransportUnavailableException("No QUIC helper is installed.");
+            throw new TransportUnavailableException("No transport helper is installed.");
 
         var start = new ProcessStartInfo(helper)
         {
@@ -76,17 +88,17 @@ internal static class GatewayOutboundTransport
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        start.ArgumentList.Add("dial-inner");
+        start.ArgumentList.Add(command);
         start.ArgumentList.Add(Authority(endpoint));
         start.ArgumentList.Add(endpoint.IdnHost);
         Process process;
         try
         {
-            process = Process.Start(start) ?? throw new IOException("Could not start the QUIC helper.");
+            process = Process.Start(start) ?? throw new IOException("Could not start the transport helper.");
         }
         catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3)
         {
-            throw new TransportUnavailableException("The QUIC helper could not be found.", error);
+            throw new TransportUnavailableException("The transport helper could not be found.", error);
         }
 
         QuicPipeStream? stream = null;
@@ -97,15 +109,14 @@ internal static class GatewayOutboundTransport
             // Anonymous subprocess pipes may leave an OS read pending when cancellation is requested.
             // Waiting with the token lets cleanup kill the helper and close both pipes on timeout.
             int count = await stream.ReadAsync(status.AsMemory(), token).AsTask().WaitAsync(token);
-            token.ThrowIfCancellationRequested();
             if (count != 1)
-                throw new InvalidDataException("The QUIC helper ended before reporting its status.");
+                throw new InvalidDataException("The transport helper ended before reporting its status.");
             return status[0] switch
             {
-                0 => CreateStreamWebSocket(stream),
-                1 => throw new TransportUnavailableException("The QUIC peer is unavailable."),
-                2 => throw new AuthenticationException("The QUIC helper rejected the authenticated transport."),
-                _ => throw new InvalidDataException("The QUIC helper returned an invalid status.")
+                0 => stream,
+                1 => throw new TransportUnavailableException($"The {endpoint.Scheme} peer is unavailable."),
+                2 => throw new AuthenticationException($"The transport helper rejected the authenticated {endpoint.Scheme} connection."),
+                _ => throw new InvalidDataException("The transport helper returned an invalid status.")
             };
         }
         catch
@@ -121,89 +132,47 @@ internal static class GatewayOutboundTransport
         }
     }
 
-    private static async Task<WebSocket> ConnectWssAsync(Uri endpoint, CancellationToken token)
+    private static async Task<WebSocket> UpgradeWebSocketAsync(Uri endpoint, Stream stream, CancellationToken token)
     {
+        int streamClaimed = 0;
+        // TLS уже проверен помощником. Схема ws оставляет .NET только HTTP Upgrade
+        // и кадрирование WebSocket поверх единственного защищённого потока.
+        var upgrade = new UriBuilder(endpoint) { Scheme = "ws", Port = endpoint.Port }.Uri;
         using var invoker = new HttpMessageInvoker(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             UseCookies = false,
             UseProxy = false,
-            SslOptions = new SslClientAuthenticationOptions
+            ConnectCallback = (request, cancellation) =>
             {
-                EnabledSslProtocols = SslProtocols.Tls13,
-                // Schannel отклоняет запрет возобновления на клиенте до проверки сертификата.
-                // Новый внутренний TLS требуется при каждом открытии маршрута.
-                AllowTlsResume = OperatingSystem.IsWindows(),
-                RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
-                    GatewayTlsCertificate.AcceptCarrier(endpoint.IdnHost, certificate, chain, errors)
+                cancellation.ThrowIfCancellationRequested();
+                string host = request.DnsEndPoint.Host;
+                bool sameHost = string.Equals(host, endpoint.IdnHost, StringComparison.OrdinalIgnoreCase) ||
+                    endpoint.HostNameType == UriHostNameType.IPv6 &&
+                    string.Equals(host, endpoint.Host, StringComparison.OrdinalIgnoreCase);
+                if (!sameHost || request.DnsEndPoint.Port != endpoint.Port || Interlocked.Exchange(ref streamClaimed, 1) != 0)
+                    throw new AuthenticationException("The WSS upgrade cannot change its authenticated connection.");
+                return ValueTask.FromResult(stream);
             }
         });
         var connection = new ClientWebSocket();
+        connection.Options.HttpVersion = HttpVersion.Version11;
+        connection.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
         try
         {
-            await connection.ConnectAsync(endpoint, invoker, token);
+            // Дедлайн должен завершать HTTP Upgrade, даже если чтение из pipe ещё не отменилось.
+            await connection.ConnectAsync(upgrade, invoker, token).WaitAsync(token);
             return connection;
         }
-        catch (WebSocketException error) when (error.InnerException is HttpRequestException request &&
-            IsUnavailableHttpConnection(request))
-        {
-            connection.Dispose();
-            throw new TransportUnavailableException("The WSS peer is unavailable.", error);
-        }
         catch
         {
             connection.Dispose();
-            throw;
-        }
-    }
-
-    private static async Task<WebSocket> ConnectTcpAsync(Uri endpoint, CancellationToken token)
-    {
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-        SslStream? ssl = null;
-        try
-        {
-            try { await socket.ConnectAsync(endpoint.IdnHost, endpoint.Port, token); }
-            catch (SocketException error) when (IsUnavailableSocket(error))
-            {
-                throw new TransportUnavailableException("The TCP peer is unavailable.", error);
-            }
-
-            ssl = new SslStream(new NetworkStream(socket, ownsSocket: true));
-            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-            {
-                TargetHost = endpoint.IdnHost,
-                EnabledSslProtocols = SslProtocols.Tls13,
-                AllowTlsResume = OperatingSystem.IsWindows(),
-                RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
-                    GatewayTlsCertificate.AcceptCarrier(endpoint.IdnHost, certificate, chain, errors),
-                ApplicationProtocols = [StreamProtocol]
-            }, token);
-            if (ssl.NegotiatedApplicationProtocol != StreamProtocol)
-                throw new AuthenticationException("The TLS peer did not negotiate the BlockPost stream protocol.");
-            return CreateStreamWebSocket(ssl);
-        }
-        catch
-        {
-            try { ssl?.Dispose(); }
-            finally { socket.Dispose(); }
             throw;
         }
     }
 
     private static WebSocket CreateStreamWebSocket(Stream stream) =>
         WebSocket.CreateFromStream(stream, isServer: false, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
-
-    private static bool IsUnavailableHttpConnection(HttpRequestException error) =>
-        error.HttpRequestError == HttpRequestError.NameResolutionError ||
-        error.HttpRequestError == HttpRequestError.ConnectionError &&
-        error.InnerException is SocketException socket && IsUnavailableSocket(socket);
-
-    private static bool IsUnavailableSocket(SocketException error) => error.SocketErrorCode is
-        SocketError.ConnectionRefused or SocketError.HostUnreachable or SocketError.NetworkUnreachable or
-        SocketError.NetworkDown or SocketError.HostDown or SocketError.TimedOut or SocketError.HostNotFound or
-        SocketError.TryAgain or SocketError.NoData or SocketError.AddressFamilyNotSupported or
-        SocketError.ProtocolNotSupported or SocketError.SocketNotSupported;
 
     private static void RequireEndpoint(Uri? endpoint, string scheme, string path)
     {
@@ -234,21 +203,25 @@ internal static class GatewayOutboundTransport
 
     private sealed class TransportUnavailableException(string message, Exception? inner = null) : IOException(message, inner);
 
-    private sealed class QuicPipeStream : Stream
+    internal sealed class QuicPipeStream : Stream
     {
         private readonly Process _process;
         private readonly Stream _input;
         private readonly Stream _output;
         private readonly Stream _diagnostics;
+        private readonly Task<bool>? _closeNotify;
         private int _disposed;
 
-        public QuicPipeStream(Process process)
+        public QuicPipeStream(Process process, bool requireCloseNotify = false)
         {
             _process = process;
             _input = process.StandardInput.BaseStream;
             _output = process.StandardOutput.BaseStream;
             _diagnostics = process.StandardError.BaseStream;
-            _ = DiscardDiagnosticsAsync(_diagnostics);
+            if (requireCloseNotify)
+                _closeNotify = ReadCloseNotifyAsync(_diagnostics);
+            else
+                _ = DiscardDiagnosticsAsync(_diagnostics);
         }
 
         public override bool CanRead => _output.CanRead;
@@ -264,12 +237,25 @@ internal static class GatewayOutboundTransport
         public override void Flush() => _input.Flush();
         public override Task FlushAsync(CancellationToken cancellationToken) => _input.FlushAsync(cancellationToken);
 
-        public override int Read(byte[] buffer, int offset, int count) => _output.Read(buffer, offset, count);
-        public override int Read(Span<byte> buffer) => _output.Read(buffer);
+        public ValueTask CloseWriteAsync() => _input.DisposeAsync();
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override int Read(Span<byte> buffer)
+        {
+            int count = _output.Read(buffer);
+            if (count == 0 && !buffer.IsEmpty)
+                RequireCloseNotifyAsync(CancellationToken.None).GetAwaiter().GetResult();
+            return count;
+        }
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            _output.ReadAsync(buffer, offset, count, cancellationToken);
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            _output.ReadAsync(buffer, cancellationToken);
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int count = await _output.ReadAsync(buffer, cancellationToken);
+            if (count == 0 && !buffer.IsEmpty)
+                await RequireCloseNotifyAsync(cancellationToken);
+            return count;
+        }
 
         public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
         public override void Write(ReadOnlySpan<byte> buffer)
@@ -312,6 +298,26 @@ internal static class GatewayOutboundTransport
         {
             try { await stream.CopyToAsync(Stream.Null); }
             catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+        }
+
+        private async Task RequireCloseNotifyAsync(CancellationToken token)
+        {
+            if (_closeNotify is not null && !await _closeNotify.WaitAsync(token))
+                throw new IOException("TLS-поток оборвался без подтверждённого close_notify.");
+        }
+
+        private static async Task<bool> ReadCloseNotifyAsync(Stream stream)
+        {
+            // Доверенный локальный помощник отмечает TLS close_notify перед закрытием stdout.
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            try
+            {
+                while (await reader.ReadLineAsync() is { } line)
+                    if (line == "BLOCKPOST_TLS_CLOSE_NOTIFY")
+                        return true;
+                return false;
+            }
+            catch (Exception error) when (error is IOException or ObjectDisposedException) { return false; }
         }
 
         private static void ClosePipe(Stream stream)

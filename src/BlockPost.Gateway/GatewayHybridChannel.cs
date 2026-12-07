@@ -1,0 +1,161 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using System.Security.Authentication;
+using BlockPost.Security;
+using HelperStream = GatewayOutboundTransport.QuicPipeStream;
+
+internal sealed class GatewayHybridChannel : IAsyncDisposable
+{
+    private readonly HelperStream _helper;
+    private readonly CancellationTokenSource _lifetime;
+    private readonly NetworkStream _bridge;
+    private readonly Task _tunnel;
+    private readonly string _socketPath;
+
+    private GatewayHybridChannel(HelperStream helper, CancellationTokenSource lifetime,
+        NetworkStream bridge, Task tunnel, string socketPath, byte[] identity)
+    {
+        _helper = helper;
+        _lifetime = lifetime;
+        _bridge = bridge;
+        _tunnel = tunnel;
+        _socketPath = socketPath;
+        PeerIdentity = Convert.ToBase64String(identity);
+    }
+
+    public Stream Stream => _helper;
+    public string PeerIdentity { get; }
+    public ValueTask ShutdownWriteAsync() => _helper.CloseWriteAsync();
+    public void Abort() => _helper.Dispose();
+
+    public static string DefaultHelper()
+    {
+        if (OperatingSystem.IsWindows())
+            return Path.Combine(AppContext.BaseDirectory, "quic", "BlockPost.Quic.exe");
+        string architecture = RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.X64 => "x64",
+            Architecture.X86 => "i386",
+            Architecture.Arm64 => "arm64",
+            _ => throw new PlatformNotSupportedException("Нет помощника Gateway для архитектуры процесса.")
+        };
+        string platform = OperatingSystem.IsFreeBSD() ? "freebsd" : "linux";
+        return Path.Combine(AppContext.BaseDirectory, "quic", platform + "-" + architecture, "BlockPost.Quic");
+    }
+
+    public static async Task<string> ReadPublicIdentityAsync(string helper, GatewayHybridIdentity identity,
+        CancellationToken token)
+    {
+        using var wire = StartHelper(helper, "identity-public");
+        await identity.WriteToAsync(wire, token);
+        await wire.CloseWriteAsync();
+        return Convert.ToBase64String(await ReadPeerIdentityAsync(wire, token));
+    }
+
+    public static async Task<GatewayHybridChannel> AuthenticateAsync(WebSocket carrier, string helper,
+        string exchangeSocket, GatewayHybridIdentity identity, string? expectedIdentity, bool server,
+        CancellationToken token)
+    {
+        string path = GatewayDirectService.CreateBridgePath(exchangeSocket);
+        HelperStream? process = null;
+        NetworkStream? bridge = null;
+        var lifetime = new CancellationTokenSource();
+        Task transport = Task.CompletedTask;
+        try
+        {
+            using (var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified))
+            {
+                listener.Bind(new UnixDomainSocketEndPoint(path));
+                listener.Listen(1);
+                process = StartHelper(helper, "auth-inner", server ? "server" : "client", path);
+                await identity.WriteToAsync(process, token);
+                // Сокет доступен только учётной записи службы. Через него идёт шифротекст.
+                bridge = new NetworkStream(await listener.AcceptAsync(token), ownsSocket: true);
+            }
+
+            var cipher = new GatewayWebSocketStream(carrier);
+            transport = RelayCiphertextAsync(cipher, bridge, lifetime);
+            byte[] peer = await ReadPeerIdentityAsync(process, token);
+            if (expectedIdentity is not null &&
+                !string.Equals(expectedIdentity, Convert.ToBase64String(peer), StringComparison.Ordinal))
+                throw new AuthenticationException("Пара ключей шлюза не совпала с закреплённой.");
+            return new GatewayHybridChannel(process, lifetime, bridge, transport, path, peer);
+        }
+        catch
+        {
+            await CloseAsync(process, lifetime, bridge, transport, path);
+            throw;
+        }
+    }
+
+    public ValueTask DisposeAsync() => CloseAsync(_helper, _lifetime, _bridge, _tunnel, _socketPath);
+
+    private static HelperStream StartHelper(string executable, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (string argument in arguments)
+            start.ArgumentList.Add(argument);
+        return new HelperStream(Process.Start(start) ?? throw new IOException("Не удалось запустить помощник Gateway."),
+            requireCloseNotify: arguments[0] == "auth-inner");
+    }
+
+    private static async Task RelayCiphertextAsync(Stream carrier, NetworkStream bridge, CancellationTokenSource lifetime)
+    {
+        Task toHelper = carrier.CopyToAsync(bridge, lifetime.Token);
+        Task toCarrier = bridge.CopyToAsync(carrier, lifetime.Token);
+        try { await await Task.WhenAny(toHelper, toCarrier); }
+        catch
+        {
+            await lifetime.CancelAsync();
+            await bridge.DisposeAsync();
+        }
+        await Task.WhenAll(toHelper, toCarrier);
+    }
+
+    private static async Task<byte[]> ReadPeerIdentityAsync(Stream wire, CancellationToken token)
+    {
+        var header = new byte[3];
+        // На Windows завершение чтения анонимного канала при отмене зависит от дочернего процесса.
+        // Исключение из WaitAsync немедленно запускает закрытие процесса и его каналов.
+        await wire.ReadExactlyAsync(header.AsMemory(0, 1), token).AsTask().WaitAsync(token);
+        if (header[0] != 0)
+            throw new AuthenticationException("Шлюзы не подтвердили гибридный TLS и оба ключа.");
+        await wire.ReadExactlyAsync(header.AsMemory(1), token).AsTask().WaitAsync(token);
+        int size = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(1));
+        if (size == 0 || size > GatewayPeerIdentity.MaximumSize)
+            throw new AuthenticationException("Помощник вернул недопустимый размер пары ключей.");
+        var identity = new byte[size];
+        await wire.ReadExactlyAsync(identity, token).AsTask().WaitAsync(token);
+        GatewayPeerIdentity.Validate(identity);
+        return identity;
+    }
+
+    private static async ValueTask CloseAsync(HelperStream? helper, CancellationTokenSource lifetime,
+        NetworkStream? bridge, Task transport, string path)
+    {
+        using (lifetime)
+        {
+            await lifetime.CancelAsync();
+            helper?.Dispose();
+            try
+            {
+                if (bridge is not null)
+                    await bridge.DisposeAsync();
+                await transport;
+            }
+            catch (Exception error) when (error is IOException or SocketException or WebSocketException or
+                OperationCanceledException or ObjectDisposedException) { }
+            finally { GatewayDirectService.DeleteBridgePath(path); }
+        }
+    }
+}

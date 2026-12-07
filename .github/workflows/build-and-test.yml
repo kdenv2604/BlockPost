@@ -46,8 +46,9 @@ jobs:
           sqlite=$(realpath -e -- "$sqlite")
           dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:UseAppHost=false --self-contained false --artifacts-path "$RUNNER_TEMP/gateway-build" -o "$RUNNER_TEMP/gateway-app"
           app="$RUNNER_TEMP/gateway-app/BlockPost.Gateway.dll"
-          python3 checks/gateway-quickstart/run.py "$app" "$sqlite"
-          python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --quic-helper "$RUNNER_TEMP/BlockPost.Quic"
+          python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic"
+          python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --wss
+          python3 checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --quic
       - name: Test Windows TLS helper
         working-directory: tools/RuSar.GoTls
         run: go test main.go main_test.go
@@ -55,10 +56,29 @@ jobs:
         run: python3 -B checks/ssh-cutover/test-cutover.py
       - name: Verify the fresh Linux installer
         run: |
-          # GitHub's disposable runner gives its preinstalled tools write access to /opt.
+          stage=$(mktemp -d)
+          mkdir -p "$stage/feed" "$stage/bin" "$stage/release/app/quic/linux-x64" "$stage/release/deploy/gateway"
+          cp -a "$RUNNER_TEMP/gateway/." "$stage/release/app/"
+          install -m 0755 "$RUNNER_TEMP/BlockPost.Quic" "$stage/release/app/quic/linux-x64/BlockPost.Quic"
+          cp -a deploy/gateway/. "$stage/release/deploy/gateway/"
+          version=$(dotnet "$stage/release/app/BlockPost.Gateway.dll" --version)
+          archive="BlockPost-Gateway-Post-Quantum-$version-linux-x64.tar.gz"
+          tar -czf "$stage/feed/$archive" -C "$stage/release" app deploy
+          (cd "$stage/feed" && sha256sum "$archive" > "$archive.sha256")
+          # Serve only the fixture built in this job. The installer still verifies its SHA-256.
+          cat >"$stage/bin/curl" <<'SH'
+          #!/bin/sh
+          set -eu
+          while [ "$1" != --output ]; do shift; done
+          [ "$#" -eq 3 ]
+          case "$3" in https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/download/*) ;; *) exit 2 ;; esac
+          cp -- "$BLOCKPOST_TEST_FEED/${3##*/}" "$2"
+          SH
+          chmod 0755 "$stage/bin/curl"
           sudo chmod go-w /opt
-          sudo sh install.sh 1.2.5
+          sudo env "PATH=$stage/bin:$PATH" "BLOCKPOST_TEST_FEED=$stage/feed" sh install.sh "$version"
           test -f /opt/blockpost-gateway/BlockPost.Gateway.dll
+          test -x /opt/blockpost-gateway/quic/linux-x64/BlockPost.Quic
           sudo -u blockpost-gateway test -r /etc/blockpost-gateway/exchange.json
           sudo -u blockpost-gateway grep -Fx '[]' /etc/blockpost-gateway/trust.json
           test -f /etc/systemd/system/blockpost-gateway.service

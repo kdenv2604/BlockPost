@@ -4,7 +4,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Product>BlockPost Gateway</Product>
+    <Product>BlockPost Gateway Post-Quantum</Product>
     <ApplicationIcon>BlockPost.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

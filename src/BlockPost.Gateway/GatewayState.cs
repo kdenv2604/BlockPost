@@ -10,9 +10,9 @@ internal sealed class GatewayState
     private readonly string _cardDirectory;
     private readonly string _dataDirectory;
     private readonly string _journalDirectory;
-    private readonly GatewaySigningIdentityStore _keys;
+    private readonly GatewayHybridIdentityStore _keys;
 
-    public GatewayState(string stateDirectory, GatewaySigningIdentityStore keys)
+    public GatewayState(string stateDirectory, GatewayHybridIdentityStore keys)
     {
         _cardDirectory = Path.Combine(stateDirectory, "card");
         _dataDirectory = Path.Combine(stateDirectory, "data");

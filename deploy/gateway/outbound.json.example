@@ -6,8 +6,8 @@
       "route": "local-service",
       "quic": "quic://peer.example.net:443",
       "wss": "wss://peer.example.net:443/blockpost/v1/tunnel",
-      "tcp": "tls://peer.example.net:8443",
-      "signingSpki": null
+      "tcp": "tls://peer.example.net:8444",
+      "peerIdentity": null
     }
   ]
 }

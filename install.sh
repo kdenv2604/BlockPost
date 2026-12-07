@@ -47,8 +47,8 @@ esac
 stage=$(mktemp -d -- /opt/.blockpost-install.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
-archive="BlockPost-Gateway-$version-linux-$arch.tar.gz"
-release_url="https://github.com/kdenv2604/BlockPost/releases/download/v$version"
+archive="BlockPost-Gateway-Post-Quantum-$version-linux-$arch.tar.gz"
+release_url="https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/download/v$version"
 for file in "$archive" "$archive.sha256"; do
     curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 120 \
         --proto '=https' --proto-redir '=https' --output "$stage/$file" "$release_url/$file"
@@ -63,6 +63,7 @@ tar -xzf "$stage/$archive" -C "$stage/release" --no-same-owner --no-same-permiss
 release="$stage/release"
 [ -z "$(find "$release" -type l -print -quit)" ] || fail 'unexpected symbolic link in release'
 [ -f "$release/app/BlockPost.Gateway.dll" ] &&
+    [ -x "$release/app/quic/linux-$arch/BlockPost.Quic" ] &&
     [ -f "$release/deploy/gateway/exchange.json.example" ] || fail 'release is missing gateway files'
 for unit in blockpost-gateway-init.service blockpost-gateway.service; do
     [ -f "$release/deploy/gateway/systemd/$unit" ] || fail "release is missing $unit"
@@ -88,6 +89,6 @@ done
 chmod 0755 "$release/app"
 mv -T -- "$release/app" "$app_dir"
 
-printf '%s\n' "BlockPost Gateway $version files installed." \
+printf '%s\n' "BlockPost Gateway Post-Quantum $version files installed." \
     'Configure the route and trusted peers, then initialize the vault and configure the transport before starting the service.' \
-    'https://github.com/kdenv2604/BlockPost/blob/main/docs/DEPLOY.md'
+    'https://github.com/kdenv2604/BlockPost-Post-Quantum/blob/main/docs/DEPLOY.md'

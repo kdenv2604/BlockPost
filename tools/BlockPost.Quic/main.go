@@ -43,6 +43,12 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) bool {
+	if handled, ok := runInnerProcess(ctx, args); handled {
+		return ok
+	}
+	if handled, ok := runStreamTransport(ctx, args); handled {
+		return ok
+	}
 	if len(args) != 0 && args[0] == "dial-inner" {
 		if len(args) != 3 || !validEndpoint(args[1]) ||
 			(!validServerName(args[2]) && net.ParseIP(args[2]) == nil) {
@@ -94,8 +100,11 @@ func validServerName(name string) bool {
 
 func tlsConfig() *tls.Config {
 	return &tls.Config{
-		MinVersion:             tls.VersionTLS13,
-		MaxVersion:             tls.VersionTLS13,
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+		// Одна группа исключает переход на обычный ECDHE при рукопожатии.
+		CurvePreferences:       []tls.CurveID{tls.X25519MLKEM768},
+		VerifyConnection:       verifyHybridTLS,
 		NextProtos:             []string{innerProtocol},
 		SessionTicketsDisabled: true,
 	}
@@ -204,7 +213,7 @@ func unavailable(err error) bool {
 	var application *quic.ApplicationError
 	var version *quic.VersionNegotiationError
 	if errors.As(err, &transport) || errors.As(err, &application) || errors.As(err, &version) ||
-		errors.Is(err, errInvalidInnerCertificate) {
+		errors.Is(err, errInvalidInnerCertificate) || errors.Is(err, errInvalidHybridTLS) {
 		return false
 	}
 	// quic-go может вернуть таймаут ожидания пакетов ещё до завершения рукопожатия.

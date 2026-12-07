@@ -3,33 +3,19 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
-using System.Text;
-using System.Text.Json;
 using BlockPost;
-using BlockPost.Exchange;
+using BlockPost.Security;
 
-internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, string stateDirectory,
-    Func<X509Certificate2> localCertificate, LearningStore learning, GatewayPeerStore peers,
-    BlacklistStore blacklist, int maximumConcurrentTunnels, TimeSpan timeout, string? quicHelper,
+internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, string exchangeSocket,
+    Func<GatewayHybridIdentity> loadIdentity, LearningStore learning, GatewayPeerStore peers,
+    BlacklistStore blacklist, int maximumConcurrentTunnels, TimeSpan timeout, string helper,
     Func<CancellationToken, CancellationTokenSource?>? enterOutgoing = null)
 {
-    private const int MaximumLearnedPeerBytes = 32768;
-    private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-    private const UnixFileMode NonOwnerAccess = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
-        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
-
     private static readonly byte[] Accepted = "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray();
     private static readonly byte[] BadRequest = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
     private static readonly byte[] Forbidden = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
     private static readonly byte[] BadGateway = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
     private static readonly byte[] Unavailable = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
-
-    private sealed record PeerBinding(string Authority, string Route, string? Quic, string? Wss, string? Tcp,
-        string IntroductionFile);
-
-    private sealed record LegacyPeerKeys(string SigningSpki, string EncryptionSpki);
-    private sealed record LearnedPeer(PeerBinding Binding, LegacyPeerKeys Keys);
 
     public async Task RunAsync(CancellationToken stopping)
     {
@@ -106,7 +92,7 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                 string binding = string.Join('|', route.Authority, route.Quic?.AbsoluteUri, route.Wss?.AbsoluteUri,
                     route.Tcp?.AbsoluteUri);
                 string? pinned = peers.Find("outgoing", binding, route.Route);
-                string? configured = route.SigningSpki ?? ReadPreviousSigningKey(route);
+                string? configured = route.PeerIdentity;
                 if (configured is not null && pinned is not null && configured != pinned)
                     throw new AuthenticationException("Закреплённый ключ не совпадает с текущей настройкой маршрута.");
                 string? expected = configured ?? pinned;
@@ -117,17 +103,19 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                     throw new AuthenticationException("Ключ партнёра отозван.");
 
                 using WebSocket wire = await GatewayOutboundTransport.ConnectAsync(route.Quic, route.Wss, route.Tcp,
-                    quicHelper, timeout, lifetime);
-                using var certificate = localCertificate();
+                    helper, timeout, lifetime);
+                using var identity = loadIdentity();
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
                 handshake.CancelAfter(timeout);
-                await using var secure = await GatewayTlsChannel.ConnectAsync(wire, certificate, expected, handshake.Token);
-                if (IsBlocked(secure.PeerSigningSpki))
+                await using var secure = await GatewayHybridChannel.AuthenticateAsync(wire, helper, exchangeSocket,
+                    identity, expected, server: false, handshake.Token);
+                identity.Dispose();
+                if (IsBlocked(secure.PeerIdentity))
                     throw new AuthenticationException("Ключ партнёра отозван.");
                 await GatewaySecureTunnel.RequestRouteAsync(secure.Stream, route.Route, handshake.Token);
                 if (window is not null && learning.ReadStatus() != window)
                     throw new AuthenticationException("Окно самообучения изменилось во время знакомства.");
-                peers.Remember("outgoing", binding, route.Route, secure.PeerSigningSpki);
+                peers.Remember("outgoing", binding, route.Route, secure.PeerIdentity);
                 await ConfirmAsync(handshake.Token);
                 handshake.CancelAfter(Timeout.InfiniteTimeSpan);
                 await GatewaySecureTunnel.RelayAsync(secure, local, lifetime);
@@ -149,56 +137,6 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
 
     private bool IsBlocked(string signingSpki) => blacklist.Contains("SHA256:" +
         Convert.ToHexString(SHA256.HashData(Convert.FromBase64String(signingSpki))));
-
-    private string? ReadPreviousSigningKey(GatewayOutboundRoute route)
-    {
-        if (route.IntroductionFile is not { } introductionFile)
-            return null;
-        var binding = new PeerBinding(route.Authority, route.Route, route.Quic?.AbsoluteUri, route.Wss?.AbsoluteUri,
-            route.Tcp?.AbsoluteUri, Path.GetFullPath(introductionFile));
-        string directory = Path.Combine(stateDirectory, "outbound");
-        string path = Path.Combine(directory, Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(route.Authority))) + ".json");
-        // Переносим прежнюю ECDSA-идентичность по тому же маршруту. Ключ шифрования старого профиля не используется.
-        return ReadLearnedPeer(directory, path, binding)?.SigningSpki;
-    }
-
-    private static LegacyPeerKeys? ReadLearnedPeer(string directory, string file, PeerBinding binding)
-    {
-        if (!DirectoryExists(directory))
-            return null;
-        const FileAttributes excluded = FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device;
-        try
-        {
-            if ((File.GetAttributes(file) & excluded) != 0 ||
-                !OperatingSystem.IsWindows() && (File.GetUnixFileMode(file) & NonOwnerAccess) != 0)
-                throw new InvalidDataException("Изученные ключи должны храниться в закрытом обычном файле.");
-        }
-        catch (FileNotFoundException) { return null; }
-
-        using var input = File.OpenRead(file);
-        var bytes = new byte[MaximumLearnedPeerBytes + 1];
-        int length = input.ReadAtLeast(bytes, bytes.Length, false);
-        if (length is 0 or > MaximumLearnedPeerBytes)
-            throw new InvalidDataException("Недопустимый размер записи изученного партнёра.");
-        var saved = CompactJose.Deserialize<LearnedPeer>(bytes.AsSpan(0, length));
-        if (saved.Binding != binding || saved.Keys is null)
-            throw new InvalidDataException("Прежний ключ относится к другой настройке маршрута.");
-        GatewayOutboundSettings.ValidateSigningKey(saved.Keys.SigningSpki);
-        return saved.Keys;
-    }
-
-    private static bool DirectoryExists(string path)
-    {
-        const FileAttributes flags = FileAttributes.Directory | FileAttributes.ReparsePoint;
-        try
-        {
-            if ((File.GetAttributes(path) & flags) != FileAttributes.Directory ||
-                !OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & NonOwnerAccess) != 0)
-                throw new InvalidDataException("Каталог изученных партнёров должен быть закрытым.");
-            return true;
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
-    }
 
     private static async Task WriteErrorAsync(NetworkStream stream, byte[] response, CancellationToken stopping)
     {

@@ -19,9 +19,13 @@ internal sealed class GatewayTrustRegistry
     private readonly TcpRouteTable _tcpRoutes;
     private readonly ManualTrustStore? _manual;
     private readonly LearningStore? _learning;
+    private readonly Func<string, byte[]>? _validateIdentity;
+
+    private sealed record HybridTrustEntry(string PeerIdentity, string Role, string[] Origins, string? Name,
+        string[]? TcpRoutes);
 
     public GatewayTrustRegistry(string path, HttpRouteTable httpRoutes, TcpRouteTable tcpRoutes,
-        ManualTrustStore? manual = null, LearningStore? learning = null)
+        ManualTrustStore? manual = null, LearningStore? learning = null, Func<string, byte[]>? validateIdentity = null)
     {
         if (!Path.IsPathFullyQualified(path))
             throw new ArgumentException("Укажите абсолютный путь реестра доверия.", nameof(path));
@@ -30,6 +34,7 @@ internal sealed class GatewayTrustRegistry
         _tcpRoutes = tcpRoutes;
         _manual = manual;
         _learning = learning;
+        _validateIdentity = validateIdentity;
         ReadEntries();
     }
 
@@ -90,7 +95,11 @@ internal sealed class GatewayTrustRegistry
         int size = file.ReadAtLeast(bytes, bytes.Length, false);
         if (size is 0 or > MaximumRegistryBytes)
             throw new InvalidDataException("Недопустимый размер реестра доверия.");
-        var entries = CompactJose.Deserialize<GatewayTrustEntry[]>(bytes.AsSpan(0, size));
+        var entries = _validateIdentity is null
+            ? CompactJose.Deserialize<GatewayTrustEntry[]>(bytes.AsSpan(0, size))
+            : CompactJose.Deserialize<HybridTrustEntry[]>(bytes.AsSpan(0, size)).Select(entry => entry is null
+                ? throw new InvalidDataException("Пустая запись реестра гибридного доверия.")
+                : new GatewayTrustEntry(entry.PeerIdentity, entry.Role, entry.Origins, entry.Name, entry.TcpRoutes));
         var byKey = new Dictionary<string, GatewayTrustEntry>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
@@ -104,13 +113,17 @@ internal sealed class GatewayTrustRegistry
     private byte[] ValidateEntry(GatewayTrustEntry entry)
     {
         if (entry is null || entry.Role is not (PeerRoleNames.Client or PeerRoleNames.Gateway) ||
-            entry.SigningSpki is not { Length: > 0 and <= 512 } || entry.Origins is null ||
+            entry.SigningSpki is not { Length: > 0 } || entry.Origins is null ||
             entry.Origins.Length + (entry.TcpRoutes?.Length ?? 0) == 0 ||
             entry.Origins.Any(origin => !_httpRoutes.ContainsOrigin(origin)) ||
             entry.TcpRoutes?.Any(route => route is null || !_tcpRoutes.TryResolve(route, out _)) == true ||
             entry.Name is { } name && (name.Length is 0 or > 128 || name.Any(char.IsControl)))
             throw new InvalidDataException("Некорректная запись доверия.");
 
+        if (_validateIdentity is not null)
+            return _validateIdentity(entry.SigningSpki);
+        if (entry.SigningSpki.Length > 512)
+            throw new InvalidDataException("Недопустимый размер открытого ключа в реестре доверия.");
         var publicKey = Convert.FromBase64String(entry.SigningSpki);
         if (Convert.ToBase64String(publicKey) != entry.SigningSpki)
             throw new InvalidDataException("Неканонический открытый ключ в реестре доверия.");
