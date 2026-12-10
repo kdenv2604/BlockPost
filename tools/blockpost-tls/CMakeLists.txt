@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.25)
+project(BlockPostTls VERSION 4.0.0 LANGUAGES C)
+
+include(CTest)
+include(CheckPIESupported)
+
+set(BLOCKPOST_OPENSSL_PREFIX "" CACHE PATH "Install prefix from build-openssl.py")
+if(NOT IS_DIRECTORY "${BLOCKPOST_OPENSSL_PREFIX}")
+    message(FATAL_ERROR "Set BLOCKPOST_OPENSSL_PREFIX to the verified private OpenSSL installation.")
+endif()
+file(REAL_PATH "${BLOCKPOST_OPENSSL_PREFIX}" openssl_prefix)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/openssl-source.json" openssl_lock)
+file(READ "${openssl_prefix}/blockpost-openssl-provenance.json" openssl_provenance)
+foreach(field IN ITEMS version sha256 signing_fingerprint)
+    string(JSON locked GET "${openssl_lock}" "${field}")
+    string(JSON built GET "${openssl_provenance}" "${field}")
+    if(NOT locked STREQUAL built)
+        message(FATAL_ERROR "Private OpenSSL provenance does not match the source lock (${field}).")
+    endif()
+endforeach()
+string(JSON option_count LENGTH "${openssl_provenance}" configure_options)
+set(configure_options)
+if(option_count GREATER 0)
+    math(EXPR last_option "${option_count} - 1")
+    foreach(index RANGE ${last_option})
+        string(JSON option GET "${openssl_provenance}" configure_options ${index})
+        list(APPEND configure_options "${option}")
+    endforeach()
+endif()
+if(NOT "no-shared" IN_LIST configure_options OR NOT "no-dso" IN_LIST configure_options)
+    message(FATAL_ERROR "The private OpenSSL must be built with no-shared and no-dso.")
+endif()
+
+string(JSON openssl_version GET "${openssl_lock}" version)
+set(OPENSSL_ROOT_DIR "${openssl_prefix}")
+set(OPENSSL_USE_STATIC_LIBS TRUE)
+if(MSVC)
+    set(OPENSSL_MSVC_STATIC_RT TRUE)
+endif()
+find_package(OpenSSL ${openssl_version} EXACT REQUIRED COMPONENTS SSL Crypto)
+
+# FindOpenSSL may search system locations when the private prefix is incomplete.
+# Validate each candidate path, including multi-configuration MSVC builds.
+file(REAL_PATH "${OPENSSL_INCLUDE_DIR}" openssl_include)
+cmake_path(IS_PREFIX openssl_prefix "${openssl_include}" NORMALIZE private_include)
+if(NOT private_include)
+    message(FATAL_ERROR "OpenSSL headers are outside the verified prefix.")
+endif()
+foreach(library IN ITEMS OpenSSL::SSL OpenSSL::Crypto)
+    get_target_property(configurations "${library}" IMPORTED_CONFIGURATIONS)
+    set(locations IMPORTED_LOCATION)
+    if(configurations)
+        foreach(configuration IN LISTS configurations)
+            list(APPEND locations "IMPORTED_LOCATION_${configuration}")
+        endforeach()
+    endif()
+    set(found_location FALSE)
+    foreach(location IN LISTS locations)
+        get_target_property(library_path "${library}" "${location}")
+        if(library_path)
+            file(REAL_PATH "${library_path}" resolved_library)
+            cmake_path(IS_PREFIX openssl_prefix "${resolved_library}" NORMALIZE private_library)
+            if(NOT private_library OR NOT resolved_library MATCHES "\\.(a|lib)$")
+                message(FATAL_ERROR "${library} is not a private static archive.")
+            endif()
+            set(found_location TRUE)
+        endif()
+    endforeach()
+    if(NOT found_location)
+        message(FATAL_ERROR "No private archive location found for ${library}.")
+    endif()
+endforeach()
+
+find_package(Git REQUIRED)
+execute_process(
+    COMMAND "${GIT_EXECUTABLE}" rev-parse --verify HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE revision OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY
+)
+execute_process(
+    COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=normal
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE edited OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY
+)
+if(edited)
+    string(APPEND revision "-dirty")
+endif()
+
+string(REPLACE "." ";" version_parts "${openssl_version}")
+list(GET version_parts 0 openssl_major)
+list(GET version_parts 1 openssl_minor)
+list(GET version_parts 2 openssl_patch)
+add_executable(BlockPost.Quic src/main.c)
+set_target_properties(BlockPost.Quic PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED TRUE C_EXTENSIONS FALSE)
+target_compile_definitions(BlockPost.Quic PRIVATE
+    BP_RELEASE_VERSION="${PROJECT_VERSION}"
+    BP_REVISION="${revision}"
+    BP_OPENSSL_MAJOR=${openssl_major}
+    BP_OPENSSL_MINOR=${openssl_minor}
+    BP_OPENSSL_PATCH=${openssl_patch}
+)
+target_link_libraries(BlockPost.Quic PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+
+if(MSVC)
+    # OpenSSL с no-shared на VC использует статическую библиотеку времени исполнения.
+    set_property(TARGET BlockPost.Quic PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+    target_compile_options(BlockPost.Quic PRIVATE /W4 /WX /GS /sdl /guard:cf)
+    target_link_options(BlockPost.Quic PRIVATE /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /guard:cf /Brepro)
+    find_program(dependency_tool NAMES dumpbin REQUIRED)
+elseif(CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$" AND
+       CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    check_pie_supported(LANGUAGES C)
+    if(NOT CMAKE_C_LINK_PIE_SUPPORTED)
+        message(FATAL_ERROR "A compiler and linker with PIE support are required.")
+    endif()
+    set_target_properties(BlockPost.Quic PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
+    target_compile_options(BlockPost.Quic PRIVATE -Wall -Wextra -Wconversion -Werror -fstack-protector-strong)
+    target_compile_definitions(BlockPost.Quic PRIVATE "$<$<CONFIG:Release>:_FORTIFY_SOURCE=3>")
+    target_link_options(BlockPost.Quic PRIVATE -Wl,-z,relro,-z,now -Wl,--build-id=none)
+    find_program(dependency_tool NAMES ldd REQUIRED)
+else()
+    message(FATAL_ERROR "Use MSVC on Windows, or GCC/Clang on Linux or FreeBSD.")
+endif()
+
+if(BUILD_TESTING)
+    add_test(NAME tls_source_policy COMMAND "${CMAKE_COMMAND}"
+        "-DSOURCE_DIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/src"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-source.cmake")
+    add_test(NAME tls_static_link COMMAND "${CMAKE_COMMAND}"
+        "-DHELPER=$<TARGET_FILE:BlockPost.Quic>"
+        "-DDEPENDENCY_TOOL=${dependency_tool}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-linkage.cmake")
+    add_test(NAME tls_build_identity COMMAND "${CMAKE_COMMAND}"
+        "-DHELPER=$<TARGET_FILE:BlockPost.Quic>"
+        "-DEXPECTED_OPENSSL=${openssl_version}"
+        "-DEXPECTED_REVISION=${revision}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-version.cmake")
+endif()

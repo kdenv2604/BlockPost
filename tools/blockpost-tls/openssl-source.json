@@ -1,0 +1,8 @@
+{
+  "version": "4.1.1",
+  "sha256": "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62",
+  "signing_fingerprint": "B146647E45A7B33947AB226B2A2C87D161692D40",
+  "source_url": "https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz",
+  "signature_url": "https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz.asc",
+  "public_keys_url": "https://openssl-library.org/source/pubkeys.asc"
+}
