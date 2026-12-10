@@ -62,7 +62,7 @@ union bp_ip_address {
     struct sockaddr_in6 ipv6;
 };
 
-struct bp_tcp_endpoint {
+struct bp_ip_endpoint {
     union bp_ip_address address;
     int family;
     bp_socket_length length;
@@ -81,6 +81,7 @@ struct bp_dns_request {
     int done;
     int abandoned;
     int error;
+    int protocol;
     struct addrinfo *addresses;
     char host[BP_MAX_HOST + 1];
     char service[6];
@@ -183,10 +184,14 @@ static enum bp_net_result prepare_socket(bp_socket socket, int *native_error)
 
 static bp_socket open_socket(int family, int protocol)
 {
+    const int type = protocol == IPPROTO_UDP ? SOCK_DGRAM : SOCK_STREAM;
 #ifdef _WIN32
-    return WSASocketW(family, SOCK_STREAM, protocol, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    DWORD flags = WSA_FLAG_NO_HANDLE_INHERIT;
+    if (type == SOCK_DGRAM)
+        flags |= WSA_FLAG_OVERLAPPED;
+    return WSASocketW(family, type, protocol, NULL, 0, flags);
 #else
-    return socket(family, SOCK_STREAM, protocol);
+    return socket(family, type, protocol);
 #endif
 }
 
@@ -483,8 +488,8 @@ static void *dns_worker(void *state)
     struct addrinfo hints = {0};
     struct addrinfo *addresses = NULL;
     hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_protocol = IPPROTO_TCP;
+    hints.ai_socktype = request->protocol == IPPROTO_UDP ? SOCK_DGRAM : SOCK_STREAM;
+    hints.ai_protocol = request->protocol;
     hints.ai_flags = AI_NUMERICSERV;
 
     int error = 0;
@@ -570,8 +575,9 @@ static int dns_wait(struct bp_dns_request *request, uint64_t deadline_ms, int bu
 #endif
 }
 
-static enum bp_net_result resolve_tcp(const struct bp_tcp_endpoint *endpoint, uint64_t deadline_ms,
-                                      struct addrinfo **addresses, int *native_error)
+static enum bp_net_result resolve_endpoint(const struct bp_ip_endpoint *endpoint,
+                                           int protocol, uint64_t deadline_ms,
+                                           struct addrinfo **addresses, int *native_error)
 {
     int budget_ms;
     enum bp_net_result status = time_left(deadline_ms, &budget_ms, native_error);
@@ -595,6 +601,7 @@ static enum bp_net_result resolve_tcp(const struct bp_tcp_endpoint *endpoint, ui
     }
     memcpy(request->host, endpoint->host, sizeof(request->host));
     memcpy(request->service, endpoint->service, sizeof(request->service));
+    request->protocol = protocol;
     error = start_dns_worker(request);
     if (error != 0) {
         dns_request_free(request);
@@ -686,7 +693,7 @@ static int dns_name(const char *host, size_t size)
     return label != 0 && host[size - 1] != '-' && has_letter;
 }
 
-static int parse_tcp(const char *endpoint, int allow_zero_port, struct bp_tcp_endpoint *parsed)
+static int parse_endpoint(const char *endpoint, int allow_zero_port, struct bp_ip_endpoint *parsed)
 {
     if (endpoint == NULL) {
         return NET_INVALID;
@@ -746,25 +753,25 @@ static int parse_tcp(const char *endpoint, int allow_zero_port, struct bp_tcp_en
     return !bracketed && dns_name(host, host_length) ? 0 : NET_INVALID;
 }
 
-enum bp_net_result bp_net_dial_tcp(const char *endpoint, uint64_t deadline_ms,
-                                   bp_socket *connected, int *native_error)
+static enum bp_net_result dial_ip(const char *endpoint, int protocol, uint64_t deadline_ms,
+                                 bp_socket *connected, int *native_error)
 {
     if (connected == NULL) {
         return result(BP_NET_FAILED, NET_INVALID, native_error);
     }
     *connected = BP_NET_INVALID_SOCKET;
-    struct bp_tcp_endpoint parsed;
-    int error = parse_tcp(endpoint, 0, &parsed);
+    struct bp_ip_endpoint parsed;
+    int error = parse_endpoint(endpoint, 0, &parsed);
     if (error != 0) {
         return result(BP_NET_FAILED, error, native_error);
     }
     if (parsed.length != 0) {
-        return connect_address(&parsed.address.generic, parsed.length, parsed.family, IPPROTO_TCP, deadline_ms,
+        return connect_address(&parsed.address.generic, parsed.length, parsed.family, protocol, deadline_ms,
                                connected, native_error);
     }
 
     struct addrinfo *addresses = NULL;
-    enum bp_net_result status = resolve_tcp(&parsed, deadline_ms, &addresses, native_error);
+    enum bp_net_result status = resolve_endpoint(&parsed, protocol, deadline_ms, &addresses, native_error);
     if (status != BP_NET_OK) {
         return status;
     }
@@ -772,7 +779,7 @@ enum bp_net_result bp_net_dial_tcp(const char *endpoint, uint64_t deadline_ms,
     for (const struct addrinfo *address = addresses; address != NULL; address = address->ai_next) {
         if ((address->ai_family == AF_INET || address->ai_family == AF_INET6) && address->ai_addr != NULL) {
             status = connect_address(address->ai_addr, (bp_socket_length)address->ai_addrlen, address->ai_family,
-                                     IPPROTO_TCP, deadline_ms, connected, native_error);
+                                     protocol, deadline_ms, connected, native_error);
             if (status != BP_NET_UNAVAILABLE) {
                 break;
             }
@@ -782,36 +789,53 @@ enum bp_net_result bp_net_dial_tcp(const char *endpoint, uint64_t deadline_ms,
     return status;
 }
 
-enum bp_net_result bp_net_listen_tcp(const char *endpoint, int backlog,
-                                     bp_socket *listener, int *native_error)
+enum bp_net_result bp_net_dial_tcp(const char *endpoint, uint64_t deadline_ms,
+                                   bp_socket *connected, int *native_error)
+{
+    return dial_ip(endpoint, IPPROTO_TCP, deadline_ms, connected, native_error);
+}
+
+enum bp_net_result bp_net_dial_udp(const char *endpoint, uint64_t deadline_ms,
+                                   bp_socket *connected, int *native_error)
+{
+    return dial_ip(endpoint, IPPROTO_UDP, deadline_ms, connected, native_error);
+}
+
+static enum bp_net_result bind_ip(const char *endpoint, int protocol, int backlog,
+                                 bp_socket *listener, int *native_error)
 {
     if (listener == NULL) {
         return result(BP_NET_FAILED, NET_INVALID, native_error);
     }
     *listener = BP_NET_INVALID_SOCKET;
-    struct bp_tcp_endpoint parsed;
-    int error = parse_tcp(endpoint, 1, &parsed);
-    if (error != 0 || backlog <= 0) {
+    struct bp_ip_endpoint parsed;
+    int error = parse_endpoint(endpoint, 1, &parsed);
+    if (error != 0 || (protocol == IPPROTO_TCP && backlog <= 0)) {
         return result(BP_NET_FAILED, error != 0 ? error : NET_INVALID, native_error);
     }
     if (parsed.length == 0) {
         return result(BP_NET_FAILED, NET_UNSUPPORTED, native_error);
     }
 
-    bp_socket socket = open_socket(parsed.family, IPPROTO_TCP);
+    bp_socket socket = open_socket(parsed.family, protocol);
     if (socket == BP_NET_INVALID_SOCKET) {
         return result(BP_NET_FAILED, socket_error(), native_error);
     }
     enum bp_net_result status = prepare_socket(socket, native_error);
-    int enabled = 1;
+    const int enabled = 1;
 #ifdef _WIN32
-    int option = SO_EXCLUSIVEADDRUSE;
+    const int option = SO_EXCLUSIVEADDRUSE;
 #else
-    int option = SO_REUSEADDR;
+    /* UDP не делит локальный адрес с другим слушателем. */
+    const int option = protocol == IPPROTO_TCP ? SO_REUSEADDR : 0;
 #endif
+    if (status == BP_NET_OK && option != 0 &&
+        setsockopt(socket, SOL_SOCKET, option, (const char *)&enabled, sizeof(enabled)) != 0) {
+        status = result(BP_NET_FAILED, socket_error(), native_error);
+    }
     if (status == BP_NET_OK &&
-        (setsockopt(socket, SOL_SOCKET, option, (const char *)&enabled, sizeof(enabled)) != 0 ||
-         bind(socket, &parsed.address.generic, parsed.length) != 0 || listen(socket, backlog) != 0)) {
+        (bind(socket, &parsed.address.generic, parsed.length) != 0 ||
+         (protocol == IPPROTO_TCP && listen(socket, backlog) != 0))) {
         status = result(BP_NET_FAILED, socket_error(), native_error);
     }
     if (status == BP_NET_OK) {
@@ -820,6 +844,18 @@ enum bp_net_result bp_net_listen_tcp(const char *endpoint, int backlog,
         bp_net_close(socket);
     }
     return status;
+}
+
+enum bp_net_result bp_net_listen_tcp(const char *endpoint, int backlog,
+                                     bp_socket *listener, int *native_error)
+{
+    return bind_ip(endpoint, IPPROTO_TCP, backlog, listener, native_error);
+}
+
+enum bp_net_result bp_net_listen_udp(const char *endpoint,
+                                     bp_socket *listener, int *native_error)
+{
+    return bind_ip(endpoint, IPPROTO_UDP, 0, listener, native_error);
 }
 
 enum bp_net_result bp_net_accept(bp_socket listener, struct sockaddr_storage *peer,

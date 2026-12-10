@@ -35,9 +35,9 @@ def close_process(process):
             stream.close()
 
 
-def expect_status(helper, address, name, environment, expected):
+def expect_status(helper, dial_command, address, name, environment, expected):
     result = subprocess.run(
-        [helper, "dial-tcp", address, name], input=b"",
+        [helper, dial_command, address, name], input=b"",
         capture_output=True, env=environment, timeout=TIMEOUT,
     )
     if result.stdout != bytes((expected,)) or result.returncode == 0:
@@ -56,28 +56,37 @@ def respond(bridge, request, reply):
         incoming.shutdown(socket.SHUT_WR)
 
 
-def exchange(helper, address, bridge, environment):
+def exchange(helper, dial_command, address, bridge, environment):
     request = bytes(range(256)) * 1024
     reply = b"response after TLS half-close\x00\r\n" * 8192
     with ThreadPoolExecutor(max_workers=1) as workers:
         response = workers.submit(respond, bridge, request, reply)
         process = subprocess.Popen(
-            [helper, "dial-tcp", address, "localhost"],
+            [helper, dial_command, address, "localhost"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment,
         )
         try:
-            if read_status(process) != b"\0":
-                raise AssertionError("dial-tcp did not reach ready")
+            status = read_status(process)
+            if status != b"\0":
+                _, error = process.communicate(timeout=TIMEOUT)
+                raise AssertionError(f"{dial_command} did not reach ready: {status!r}, {error!r}")
             output, error = process.communicate(request, timeout=TIMEOUT)
             if output != reply or error or process.returncode:
-                raise AssertionError("dial-tcp reply or exit status differs")
+                raise AssertionError(f"{dial_command} reply or exit status differs: {error!r}")
         finally:
             close_process(process)
         response.result(timeout=TIMEOUT)
 
 
-def run(helper, fixture):
-    with tempfile.TemporaryDirectory(prefix="bp-tcp-") as directory:
+def run(helper, fixture, transport="tcp"):
+    if transport not in ("tcp", "quic"):
+        raise ValueError(f"Unknown carrier {transport}")
+    datagrams = transport == "quic"
+    dial = "dial-inner" if datagrams else "dial-tcp"
+    serve = "serve-inner" if datagrams else "serve-tcp"
+    kind = socket.SOCK_DGRAM if datagrams else socket.SOCK_STREAM
+    label = transport.upper()
+    with tempfile.TemporaryDirectory(prefix=f"bp-{transport}-") as directory:
         directory = Path(directory)
         certificate = directory / "cert.pem"
         private_key = directory / "key.pem"
@@ -90,27 +99,28 @@ def run(helper, fixture):
         environment = os.environ.copy()
         environment["BLOCKPOST_PQ_CA_FILE"] = str(ca)
 
-        with socket.socket() as reservation, unix_listener() as bridge:
+        with socket.socket(type=kind) as reservation, unix_listener() as bridge:
             reservation.bind((HOST, 0))
             address = f"{HOST}:{reservation.getsockname()[1]}"
-            expect_status(helper, address, "localhost", environment, 1)
-            print("PASS refused TCP returns unavailable", flush=True)
+            if not datagrams:
+                expect_status(helper, dial, address, "localhost", environment, 1)
+                print("PASS refused TCP returns unavailable", flush=True)
             reservation.close()
 
             bridge.bind(bridge_path)
             bridge.listen(4)
             bridge.settimeout(TIMEOUT)
-            command = [helper, "serve-tcp", address, bridge_path, certificate]
+            command = [helper, serve, address, bridge_path, certificate]
             with private_key.open("rb") as key_input:
                 server = subprocess.Popen(
                     command, stdin=key_input, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment,
                 )
                 try:
                     if read_status(server) != b"\0":
-                        raise AssertionError("serve-tcp did not reach ready")
-                    exchange(helper, address, bridge, environment)
-                    print("PASS TLS/TCP commands, BPI1 and reply after half-close", flush=True)
-                    expect_status(helper, address, "wrong.localhost", environment, 2)
+                        raise AssertionError(f"{serve} did not reach ready")
+                    exchange(helper, dial, address, bridge, environment)
+                    print(f"PASS {label} commands, BPI1 and reply after half-close", flush=True)
+                    expect_status(helper, dial, address, "wrong.localhost", environment, 2)
                     bridge.settimeout(0.3)
                     try:
                         unauthenticated, _ = bridge.accept()
@@ -131,11 +141,12 @@ def run(helper, fixture):
             raise AssertionError("trailing data after private PEM was not rejected")
         print("PASS stdin rejects trailing data after the PEM key", flush=True)
 
-        with socket.socket() as silent:
+        with socket.socket(type=kind) as silent:
             silent.bind((HOST, 0))
-            silent.listen(1)
-            expect_status(helper, f"{HOST}:{silent.getsockname()[1]}", "localhost", environment, 1)
-        print("PASS silent TCP handshake returns unavailable", flush=True)
+            if not datagrams:
+                silent.listen(1)
+            expect_status(helper, dial, f"{HOST}:{silent.getsockname()[1]}", "localhost", environment, 1)
+        print(f"PASS silent {label} handshake returns unavailable", flush=True)
 
 
 if __name__ == "__main__":

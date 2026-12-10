@@ -54,6 +54,11 @@ enum bp_net_result bp_net_dial_tcp(const char *endpoint, uint64_t deadline_ms,
                                    bp_socket *socket, int *native_error);
 enum bp_net_result bp_net_listen_tcp(const char *endpoint, int backlog,
                                      bp_socket *socket, int *native_error);
+/* UDP dial подключён к peer. UDP listen принимает только числовой адрес привязки. */
+enum bp_net_result bp_net_dial_udp(const char *endpoint, uint64_t deadline_ms,
+                                   bp_socket *socket, int *native_error);
+enum bp_net_result bp_net_listen_udp(const char *endpoint,
+                                     bp_socket *socket, int *native_error);
 enum bp_net_result bp_net_accept(bp_socket listener, struct sockaddr_storage *peer,
                                  bp_socket_length *peer_length, bp_socket *socket,
                                  int *native_error);

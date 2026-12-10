@@ -285,7 +285,10 @@ int bp_tls_cert_set_peer_name(SSL *ssl, const char *name, int allow_self_signed_
     ASN1_OCTET_STRING *ip;
     int configured;
 
-    if (ssl == NULL || SSL_is_server(ssl) || name == NULL
+    /* До QUIC handshake внутренний SSL может ещё сообщать серверную роль.
+     * Для настройки имени ориентируемся на метод внешнего QUIC контекста. */
+    if (ssl == NULL || (SSL_is_quic(ssl) ? SSL_CTX_is_server(SSL_get_SSL_CTX(ssl))
+                                          : SSL_is_server(ssl)) || name == NULL
         || SSL_get_verify_callback(ssl) == bp_verify_inner
         || (allow_self_signed_ip != 0 && allow_self_signed_ip != 1))
         return 0;

@@ -43,6 +43,9 @@ enum bp_net_result bp_tls_relay_run_with_output(struct bp_tls_relay *relay,
                                                bp_socket plain_socket,
                                                int (*close_output)(void *),
                                                void *output_context, int *native_error);
+
+/* Вызывать после подтверждённого EOF защищённого потока и доставки всех его байтов. */
+int bp_relay_shutdown_output(bp_socket socket, int input_eof, int *native_error);
 void bp_tls_relay_cleanup(struct bp_tls_relay *relay);
 
 #endif

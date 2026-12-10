@@ -286,7 +286,7 @@ static int send_plain(bp_socket plain_socket, struct relay_buffer *buffer,
     return 1;
 }
 
-static int shutdown_plain_write(bp_socket socket, int input_eof, int *native_error)
+int bp_relay_shutdown_output(bp_socket socket, int input_eof, int *native_error)
 {
     int shutdown_error = 0;
     if (bp_net_shutdown_write(socket, &shutdown_error) == BP_NET_OK)
@@ -445,7 +445,7 @@ enum bp_net_result bp_tls_relay_run_with_output(struct bp_tls_relay *relay,
              * Обратное направление живёт до собственного завершения. */
             const int closed = close_output != NULL
                 ? close_output(output_context) == 1
-                : shutdown_plain_write(plain_socket, state.to_tls.eof, native_error);
+                : bp_relay_shutdown_output(plain_socket, state.to_tls.eof, native_error);
             if (!closed)
                 break;
             state.plain_write_closed = 1;
