@@ -116,8 +116,13 @@ elseif(CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$" AND
     target_compile_definitions(blockpost_tls_options INTERFACE "$<$<CONFIG:Release>:_FORTIFY_SOURCE=3>")
     target_link_options(blockpost_tls_options INTERFACE -Wl,-z,relro,-z,now -Wl,--build-id=none)
     find_program(dependency_tool NAMES ldd REQUIRED)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
+    set(CMAKE_POSITION_INDEPENDENT_CODE TRUE)
+    target_compile_options(blockpost_tls_options INTERFACE -Wall -Wextra -Wconversion -Werror -fstack-protector-strong)
+    target_link_options(blockpost_tls_options INTERFACE -Wl,-dead_strip)
+    find_program(dependency_tool NAMES otool REQUIRED)
 else()
-    message(FATAL_ERROR "Use MSVC on Windows, or GCC/Clang on Linux or FreeBSD.")
+    message(FATAL_ERROR "Use MSVC on Windows, GCC/Clang on Linux or FreeBSD, or AppleClang on macOS.")
 endif()
 
 add_library(blockpost_tls_core STATIC

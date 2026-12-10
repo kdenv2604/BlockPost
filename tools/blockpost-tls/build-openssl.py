@@ -12,7 +12,8 @@ import tarfile
 
 TARGETS = (
     "linux-x86_64", "linux-aarch64", "BSD-x86_64", "BSD-aarch64",
-    "BSD-x86-elf", "VC-WIN64A", "VC-WIN64-ARM",
+    "BSD-x86-elf", "darwin64-x86_64-cc", "darwin64-arm64-cc",
+    "VC-WIN64A", "VC-WIN64-ARM",
 )
 CONFIGURE_OPTIONS = (
     "no-shared", "no-dso", "no-legacy", "no-dtls", "no-comp",

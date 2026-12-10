@@ -37,6 +37,8 @@ ctest --test-dir /tmp/blockpost-tls-build -C Release --output-on-failure
 | FreeBSD x64 | `BSD-x86_64` |
 | FreeBSD ARM64 | `BSD-aarch64` |
 | FreeBSD i386 | `BSD-x86-elf` |
+| macOS x64 | `darwin64-x86_64-cc` |
+| macOS ARM64 | `darwin64-arm64-cc` |
 | Windows x64 | `VC-WIN64A` |
 | Windows ARM64 | `VC-WIN64-ARM` |
 
