@@ -115,8 +115,15 @@ static int refused(void)
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int error = 0;
-    int passed = bind(bound, (struct sockaddr *)&address, sizeof(address)) == 0 &&
-        local_endpoint(bound, AF_INET, endpoint, sizeof(endpoint)) &&
+    int reserved = bind(bound, (struct sockaddr *)&address, sizeof(address)) == 0 &&
+        local_endpoint(bound, AF_INET, endpoint, sizeof(endpoint));
+    /* Проверяем порт без слушателя, а не платформенно-зависимое поведение
+     * connect к ещё открытому, но не переведённому в listen сокету. */
+    if (reserved) {
+        bp_net_close(bound);
+        bound = BP_NET_INVALID_SOCKET;
+    }
+    int passed = reserved &&
         bp_net_dial_tcp(endpoint, bp_net_deadline_after(5000), &client, &error) == BP_NET_UNAVAILABLE &&
         client == BP_NET_INVALID_SOCKET;
 #ifdef _WIN32
@@ -128,7 +135,9 @@ static int refused(void)
         printf("native connect error: %d\n", error);
     }
     bp_net_close(client);
-    bp_net_close(bound);
+    if (bound != BP_NET_INVALID_SOCKET) {
+        bp_net_close(bound);
+    }
     return passed;
 }
 
