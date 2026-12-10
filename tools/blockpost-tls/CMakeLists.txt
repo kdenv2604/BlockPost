@@ -93,23 +93,16 @@ string(REPLACE "." ";" version_parts "${openssl_version}")
 list(GET version_parts 0 openssl_major)
 list(GET version_parts 1 openssl_minor)
 list(GET version_parts 2 openssl_patch)
-add_executable(BlockPost.Quic src/main.c)
-set_target_properties(BlockPost.Quic PROPERTIES
-    C_STANDARD 11 C_STANDARD_REQUIRED TRUE C_EXTENSIONS FALSE)
-target_compile_definitions(BlockPost.Quic PRIVATE
-    BP_RELEASE_VERSION="${PROJECT_VERSION}"
-    BP_REVISION="${revision}"
-    BP_OPENSSL_MAJOR=${openssl_major}
-    BP_OPENSSL_MINOR=${openssl_minor}
-    BP_OPENSSL_PATCH=${openssl_patch}
-)
-target_link_libraries(BlockPost.Quic PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED TRUE)
+set(CMAKE_C_EXTENSIONS FALSE)
 
+add_library(blockpost_tls_options INTERFACE)
 if(MSVC)
     # OpenSSL с no-shared на VC использует статическую библиотеку времени исполнения.
-    set_property(TARGET BlockPost.Quic PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
-    target_compile_options(BlockPost.Quic PRIVATE /W4 /WX /GS /sdl /guard:cf)
-    target_link_options(BlockPost.Quic PRIVATE /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /guard:cf /Brepro)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+    target_compile_options(blockpost_tls_options INTERFACE /utf-8 /W4 /WX /GS /sdl /guard:cf)
+    target_link_options(blockpost_tls_options INTERFACE /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /guard:cf /Brepro)
     find_program(dependency_tool NAMES dumpbin REQUIRED)
 elseif(CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$" AND
        CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
@@ -117,16 +110,86 @@ elseif(CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$" AND
     if(NOT CMAKE_C_LINK_PIE_SUPPORTED)
         message(FATAL_ERROR "A compiler and linker with PIE support are required.")
     endif()
-    set_target_properties(BlockPost.Quic PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
-    target_compile_options(BlockPost.Quic PRIVATE -Wall -Wextra -Wconversion -Werror -fstack-protector-strong)
-    target_compile_definitions(BlockPost.Quic PRIVATE "$<$<CONFIG:Release>:_FORTIFY_SOURCE=3>")
-    target_link_options(BlockPost.Quic PRIVATE -Wl,-z,relro,-z,now -Wl,--build-id=none)
+    set(CMAKE_POSITION_INDEPENDENT_CODE TRUE)
+    target_compile_options(blockpost_tls_options INTERFACE -Wall -Wextra -Wconversion -Werror -fstack-protector-strong)
+    target_compile_definitions(blockpost_tls_options INTERFACE "$<$<CONFIG:Release>:_FORTIFY_SOURCE=3>")
+    target_link_options(blockpost_tls_options INTERFACE -Wl,-z,relro,-z,now -Wl,--build-id=none)
     find_program(dependency_tool NAMES ldd REQUIRED)
 else()
     message(FATAL_ERROR "Use MSVC on Windows, or GCC/Clang on Linux or FreeBSD.")
 endif()
 
+add_library(blockpost_tls_core STATIC
+    src/tls-profile.c
+    src/tls-cert-policy.c
+    src/tls-stream.c
+    src/tls-relay.c
+    src/identity-input.c
+    src/inner-channel.c
+    src/inner-identity.c
+    src/net-socket.c
+    src/peer-header.c
+    src/stdio-bridge.c
+    src/transport-identity.c
+    src/transport-tcp.c
+)
+target_include_directories(blockpost_tls_core PUBLIC src)
+find_package(Threads REQUIRED)
+target_link_libraries(blockpost_tls_core PUBLIC
+    blockpost_tls_options OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+if(WIN32)
+    target_link_libraries(blockpost_tls_core PUBLIC ws2_32)
+endif()
+
+add_executable(BlockPost.Quic src/main.c)
+target_compile_definitions(BlockPost.Quic PRIVATE
+    BP_RELEASE_VERSION="${PROJECT_VERSION}"
+    BP_REVISION="${revision}"
+    BP_OPENSSL_MAJOR=${openssl_major}
+    BP_OPENSSL_MINOR=${openssl_minor}
+    BP_OPENSSL_PATCH=${openssl_patch}
+)
+target_link_libraries(BlockPost.Quic PRIVATE blockpost_tls_core)
+
 if(BUILD_TESTING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(tls_profile_check
+        tests/tls-profile-check.c
+        tests/tls-test-fixture.c
+        tests/tls-stream-check.c
+        tests/ca-bundle-check.c)
+    target_link_libraries(tls_profile_check PRIVATE blockpost_tls_core)
+    add_executable(tls_identity_input_check tests/identity-input-check.c)
+    target_link_libraries(tls_identity_input_check PRIVATE blockpost_tls_core)
+    add_executable(tls_peer_header_check tests/peer-header-check.c)
+    target_link_libraries(tls_peer_header_check PRIVATE blockpost_tls_core)
+    add_executable(tls_relay_check tests/tls-relay-check.c tests/tls-test-fixture.c)
+    target_link_libraries(tls_relay_check PRIVATE blockpost_tls_core)
+    add_executable(tls_net_socket_check tests/net-socket-check.c)
+    target_link_libraries(tls_net_socket_check PRIVATE blockpost_tls_core)
+    add_executable(tls_stdio_bridge_check tests/stdio-bridge-check.c)
+    target_link_libraries(tls_stdio_bridge_check PRIVATE blockpost_tls_core)
+    add_executable(tls_inner_channel_check tests/inner-channel-check.c)
+    target_link_libraries(tls_inner_channel_check PRIVATE blockpost_tls_core)
+    add_test(NAME tls_profile_and_loopback COMMAND tls_profile_check)
+    add_test(NAME tls_identity_input COMMAND tls_identity_input_check)
+    add_test(NAME tls_peer_header COMMAND tls_peer_header_check)
+    add_test(NAME tls_relay COMMAND tls_relay_check)
+    add_test(NAME tls_net_socket COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_unix.py"
+        $<TARGET_FILE:tls_net_socket_check>)
+    add_test(NAME tls_tcp_commands COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/tcp-commands.py"
+        $<TARGET_FILE:BlockPost.Quic> $<TARGET_FILE:tls_profile_check>)
+    add_test(NAME tls_stdio_bridge COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/stdio-bridge-check.py"
+        $<TARGET_FILE:tls_stdio_bridge_check>)
+    add_test(NAME tls_inner_channel COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/inner-channel-check.py"
+        $<TARGET_FILE:tls_inner_channel_check>)
+    set_tests_properties(tls_profile_and_loopback tls_identity_input tls_peer_header
+        tls_relay tls_net_socket PROPERTIES TIMEOUT 20)
+    set_tests_properties(tls_tcp_commands tls_stdio_bridge tls_inner_channel PROPERTIES TIMEOUT 50)
     add_test(NAME tls_source_policy COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/src"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-source.cmake")
