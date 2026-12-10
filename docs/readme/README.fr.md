@@ -6,6 +6,8 @@ Protection post-quantique
 
 BlockPost relie des systèmes de confiance par des tunnels chiffrés. La passerelle utilise le même profil de tunnel TCP signé sur QUIC, WSS et TLS/TCP. Le proxy CONNECT local facultatif accepte uniquement les couples hôte-port configurés et tente les transports activés dans l’ordre **QUIC → WSS → TLS/TCP**. Chaque tunnel accepté aboutit au service TCP local autorisé. Les navigateurs qui prennent en charge ML-KEM-1024 et ML-DSA-87 dans TLS et font confiance au certificat reçoivent la page **BlockPost · 403 Forbidden** pour les requêtes sans mise à niveau WebSocket.
 
+Le profil WSS 4.0.0 accepte uniquement `GET /blockpost/v1/tunnel` avec une mise à niveau WebSocket HTTP/1.1 et l’en-tête exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Les autres requêtes reçoivent la page 403 de la marque après la réussite de TLS.
+
 ## Installation
 
 **BlockPost Gateway** inclut des modèles systemd pour Linux et nécessite ASP.NET Core Runtime 10 ainsi que SQLite 3.37 ou une version ultérieure avec prise en charge des mutex. [Versions de Gateway et sommes SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)

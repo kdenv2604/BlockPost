@@ -6,6 +6,7 @@ include(CTest)
 include(CheckPIESupported)
 
 set(BLOCKPOST_OPENSSL_PREFIX "" CACHE PATH "Install prefix from build-openssl.py")
+option(BLOCKPOST_BUILD_FUZZERS "Build Clang libFuzzer parser targets" OFF)
 if(NOT IS_DIRECTORY "${BLOCKPOST_OPENSSL_PREFIX}")
     message(FATAL_ERROR "Set BLOCKPOST_OPENSSL_PREFIX to the verified private OpenSSL installation.")
 endif()
@@ -132,6 +133,8 @@ add_library(blockpost_tls_core STATIC
     src/stdio-bridge.c
     src/transport-identity.c
     src/transport-tcp.c
+    src/transport-wss.c
+    src/wss-http.c
 )
 target_include_directories(blockpost_tls_core PUBLIC src)
 find_package(Threads REQUIRED)
@@ -171,6 +174,8 @@ if(BUILD_TESTING)
     target_link_libraries(tls_stdio_bridge_check PRIVATE blockpost_tls_core)
     add_executable(tls_inner_channel_check tests/inner-channel-check.c)
     target_link_libraries(tls_inner_channel_check PRIVATE blockpost_tls_core)
+    add_executable(tls_wss_http_check tests/wss-http-check.c)
+    target_link_libraries(tls_wss_http_check PRIVATE blockpost_tls_core)
     add_test(NAME tls_profile_and_loopback COMMAND tls_profile_check)
     add_test(NAME tls_identity_input COMMAND tls_identity_input_check)
     add_test(NAME tls_peer_header COMMAND tls_peer_header_check)
@@ -187,9 +192,13 @@ if(BUILD_TESTING)
     add_test(NAME tls_inner_channel COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/inner-channel-check.py"
         $<TARGET_FILE:tls_inner_channel_check>)
+    add_test(NAME tls_wss_http COMMAND tls_wss_http_check)
+    add_test(NAME tls_wss_commands COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/wss-commands.py"
+        $<TARGET_FILE:BlockPost.Quic> $<TARGET_FILE:tls_profile_check>)
     set_tests_properties(tls_profile_and_loopback tls_identity_input tls_peer_header
         tls_relay tls_net_socket PROPERTIES TIMEOUT 20)
-    set_tests_properties(tls_tcp_commands tls_stdio_bridge tls_inner_channel PROPERTIES TIMEOUT 50)
+    set_tests_properties(tls_tcp_commands tls_stdio_bridge tls_inner_channel tls_wss_http tls_wss_commands PROPERTIES TIMEOUT 50)
     add_test(NAME tls_source_policy COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/src"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-source.cmake")
@@ -202,4 +211,15 @@ if(BUILD_TESTING)
         "-DEXPECTED_OPENSSL=${openssl_version}"
         "-DEXPECTED_REVISION=${revision}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-version.cmake")
+endif()
+
+if(BLOCKPOST_BUILD_FUZZERS)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "BLOCKPOST_BUILD_FUZZERS requires Clang with libFuzzer support.")
+    endif()
+    add_executable(wss_http_fuzz tests/fuzz-wss-http.c src/wss-http.c)
+    target_include_directories(wss_http_fuzz PRIVATE src)
+    target_link_libraries(wss_http_fuzz PRIVATE blockpost_tls_options OpenSSL::Crypto)
+    target_compile_options(wss_http_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(wss_http_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()

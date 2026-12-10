@@ -6,6 +6,7 @@
 #include "net-socket.h"
 #include "stdio-bridge.h"
 #include "transport-tcp.h"
+#include "transport-wss.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,26 +70,30 @@ static int run(int argc, char **argv)
     }
 
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
-        printf("BlockPost.Quic %s\nsource=%s\n%s\nprofile=blockpost-pq-tls13-v4\nstage=M1-tcp\n",
+        printf("BlockPost.Quic %s\nsource=%s\n%s\nprofile=blockpost-pq-tls13-v4\nstage=M2-wss\n",
                BP_RELEASE_VERSION, BP_REVISION, OpenSSL_version(OPENSSL_VERSION));
         return 0;
     }
 
     const int dial = argc > 1 && strcmp(argv[1], "dial-tcp") == 0;
     const int serve = argc > 1 && strcmp(argv[1], "serve-tcp") == 0;
-    if (!dial && !serve) {
+    const int dial_wss = argc > 1 && strcmp(argv[1], "dial-wss") == 0;
+    const int serve_wss = argc > 1 && strcmp(argv[1], "serve-wss") == 0;
+    if (!dial && !serve && !dial_wss && !serve_wss) {
         fputs("BlockPost.Quic: unrecognized command\n", stderr);
         return 2;
     }
     if (!bp_stdio_prepare())
         return 1;
-    if ((dial && argc != 4) || (serve && argc != 5)
+    if (((dial || dial_wss) && argc != 4) || ((serve || serve_wss) && argc != 5)
         || bp_net_init(NULL) != BP_NET_OK) {
         (void)bp_write_transport_status(BP_TRANSPORT_REJECTED);
         return 1;
     }
     const int ok = dial ? bp_dial_tcp(argv[2], argv[3])
-                        : bp_serve_tcp(argv[2], argv[3], argv[4]);
+        : serve ? bp_serve_tcp(argv[2], argv[3], argv[4])
+        : dial_wss ? bp_dial_wss(argv[2], argv[3])
+        : bp_serve_wss(argv[2], argv[3], argv[4]);
     bp_net_cleanup();
     return ok ? 0 : 1;
 }

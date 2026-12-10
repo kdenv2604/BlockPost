@@ -6,6 +6,8 @@ Kuantum sonrası koruma
 
 BlockPost, güvenilen düğümleri şifreli tünellerle birbirine bağlar ve yalnızca izin verilen rotalara erişim verir. Gateway, QUIC, WSS ve TLS/TCP üzerinden aynı imzalı TCP tüneli profilini kullanır. İsteğe bağlı yerel CONNECT vekil sunucusu yalnızca yapılandırılmış ana makine ve bağlantı noktası çiftlerini kabul eder ve etkin taşıma yöntemlerini **QUIC → WSS → TLS/TCP** sırasıyla dener. Kabul edilen her tünel yetkili yerel TCP hizmetine yönlendirilir. TLS içinde ML-KEM-1024 ve ML-DSA-87’yi destekleyen ve sertifikaya güvenen tarayıcılar, WebSocket yükseltmesi içermeyen isteklerde **BlockPost · 403 Forbidden** sayfasını alır.
 
+4.0.0 WSS profili yalnızca HTTP/1.1 WebSocket yükseltmesi içeren `GET /blockpost/v1/tunnel` isteğini ve tam olarak `Sec-WebSocket-Protocol: blockpost-inner-stream-v3` başlığını kabul eder. Diğer istekler TLS başarıyla kurulduktan sonra markalı 403 sayfasını alır.
+
 ## İndirme ve kurulum
 
 Gateway, Linux için systemd şablonlarını içerir. Sistemde ASP.NET Core Runtime 10 ve mutex desteği olan SQLite 3.37 veya üzeri gerekir. [Gateway sürümleri ve SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)

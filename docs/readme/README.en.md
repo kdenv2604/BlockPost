@@ -8,6 +8,8 @@ Post-quantum protection
 
 BlockPost links trusted peers over encrypted tunnels and grants access to specific routes. Gateway uses one mutual TLS 1.3 TCP tunnel profile across QUIC, WSS and TLS/TCP. The optional local CONNECT proxy accepts only configured host and port pairs and tries enabled transports in the order **QUIC → WSS → TLS/TCP**. Each accepted tunnel reaches its authorized local TCP service. Browsers that support ML-KEM-1024 and ML-DSA-87 in TLS and trust the certificate receive the **BlockPost · 403 Forbidden** page for requests without a WebSocket upgrade.
 
+The 4.0.0 WSS profile accepts only `GET /blockpost/v1/tunnel` with an HTTP/1.1 WebSocket upgrade and the exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Other requests receive the branded 403 page after TLS succeeds.
+
 ```text
 Application → local CONNECT → QUIC / WSS / TLS/TCP → remote Gateway → local TCP service
 ```

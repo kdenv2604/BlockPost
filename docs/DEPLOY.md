@@ -1,6 +1,6 @@
 # Развёртывание BlockPost Gateway
 
-Пример рассчитан на Linux с systemd. Нативный помощник Gateway принимает QUIC, WSS и TLS/TCP по TLS 1.3 с ML‑KEM‑1024 и ML‑DSA‑87 и передаёт потоки через закрытые локальные Unix-сокеты. Все транспорты используют одну политику взаимной аутентификации и общий реестр разрешённых TCP-маршрутов. HTTPS-запрос без WebSocket на вход WSS получает страницу **BlockPost · 403 Forbidden** после успешного TLS. [Установка на FreeBSD](FREEBSD.md) · [Установка на Windows Server](WINDOWS.md)
+Пример рассчитан на Linux с systemd. Нативный помощник Gateway 4.0.0 принимает QUIC, WSS и TLS/TCP с единым TLS 1.3 профилем: `TLS_AES_256_GCM_SHA384`, гибридная группа `SecP384r1MLKEM1024` и сертификаты `mldsa87`. Потоки передаются через закрытые локальные Unix-сокеты. WSS использует HTTP ALPN `http/1.1` и принимает только `GET /blockpost/v1/tunnel` с `Upgrade: websocket`, `Connection: Upgrade`, версией WebSocket 13 и точным `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Заголовок ограничен 8192 байтами и пятисекундным сроком чтения. `Forwarded` и `X-Forwarded-For` от клиента удаляются; адрес источника берётся из TCP-сокета. Остальные запросы получают страницу **BlockPost · 403 Forbidden** после успешного TLS. [Установка на FreeBSD](FREEBSD.md) · [Установка на Windows Server](WINDOWS.md)
 
 Необязательный локальный CONNECT-прокси принимает запросы только к настроенным парам хост и порт. Он пробует включённые транспорты в порядке **QUIC → WSS → TLS/TCP**. Настройка CONNECT и прямых входов описана в разделах 6 и 7.
 

@@ -6,6 +6,7 @@ using System.Security.Authentication;
 
 internal static class GatewayOutboundTransport
 {
+    private const string WssSubProtocol = "blockpost-inner-stream-v3";
     public static async Task<OutboundCarrier> ConnectAsync(Uri? quic, Uri? wss, Uri? tcp, string? quicHelper,
         TimeSpan perTransportTimeout, CancellationToken stopping)
     {
@@ -153,16 +154,23 @@ internal static class GatewayOutboundTransport
                     string.Equals(host, endpoint.Host, StringComparison.OrdinalIgnoreCase);
                 if (!sameHost || request.DnsEndPoint.Port != endpoint.Port || Interlocked.Exchange(ref streamClaimed, 1) != 0)
                     throw new AuthenticationException("The WSS upgrade cannot change its authenticated connection.");
-                return ValueTask.FromResult(stream);
+                // SocketsHttpHandler считает ConnectCallback владельцем выданного Stream
+                // и закрывает его по завершении WebSocket. Процесс helper принадлежит
+                // OutboundCarrier и должен жить до CompleteAsync, где закрывается stdin
+                // и проверяется TLS close_notify.
+                return ValueTask.FromResult<Stream>(new NonOwningStream(stream));
             }
         });
         var connection = new ClientWebSocket();
         connection.Options.HttpVersion = HttpVersion.Version11;
         connection.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+        connection.Options.AddSubProtocol(WssSubProtocol);
         try
         {
             // Дедлайн должен завершать HTTP Upgrade, даже если чтение из pipe ещё не отменилось.
             await connection.ConnectAsync(upgrade, invoker, token).WaitAsync(token);
+            if (!string.Equals(connection.SubProtocol, WssSubProtocol, StringComparison.Ordinal))
+                throw new AuthenticationException("The WSS peer did not negotiate the required BlockPost subprotocol.");
             return connection;
         }
         catch
@@ -174,6 +182,38 @@ internal static class GatewayOutboundTransport
 
     private static WebSocket CreateStreamWebSocket(Stream stream) =>
         WebSocket.CreateFromStream(stream, isServer: false, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
+
+    private sealed class NonOwningStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.ReadAsync(buffer, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+        public override void Write(ReadOnlySpan<byte> buffer) => inner.Write(buffer);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.WriteAsync(buffer, cancellationToken);
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.WriteAsync(buffer, offset, count, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing) { }
+        public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 
     private static void RequireEndpoint(Uri? endpoint, string scheme, string path)
     {

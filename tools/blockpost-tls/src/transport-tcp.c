@@ -45,14 +45,14 @@ int bp_write_transport_status(enum bp_transport_status status)
     return fwrite(&value, 1, 1, stdout) == 1 && fflush(stdout) == 0;
 }
 
-int bp_dial_tcp(const char *address, const char *name)
+int bp_dial_carrier_stream(const char *address, const char *name, enum bp_tls_layer layer)
 {
     bp_socket remote = BP_NET_INVALID_SOCKET;
     bp_socket local = BP_NET_INVALID_SOCKET;
     struct bp_tls_stream stream;
     struct bp_tls_relay relay;
     struct bp_stdio_bridge *pipes = NULL;
-    SSL_CTX *context = bp_tls_ctx_new(BP_TLS_CLIENT, BP_TLS_TCP, 0);
+    SSL_CTX *context = bp_tls_ctx_new(BP_TLS_CLIENT, layer, 0);
     SSL *ssl = NULL;
     int self_signed_ip = 0;
     int native_error = 0;
@@ -77,7 +77,7 @@ int bp_dial_tcp(const char *address, const char *name)
     if (result != BP_NET_OK)
         goto finished;
     result = BP_NET_FAILED;
-    bp_tls_stream_init(&stream, ssl, BP_TLS_TCP, 0);
+    bp_tls_stream_init(&stream, ssl, layer, 0);
     attached = bp_tls_relay_attach(&relay, &stream, remote, &native_error) == BP_NET_OK;
     if (!attached)
         goto finished;
@@ -99,7 +99,8 @@ finished:
                                            ? BP_TRANSPORT_UNAVAILABLE : BP_TRANSPORT_REJECTED);
     }
     if (!ok)
-        fprintf(stderr, "BlockPost TLS/TCP dial closed (TLS error %lu, socket error %d)\n",
+        fprintf(stderr, "BlockPost %s dial closed (TLS error %lu, socket error %d)\n",
+                layer == BP_TLS_WSS ? "TLS/WSS" : "TLS/TCP",
                 ERR_peek_last_error(), native_error);
     if (attached)
         bp_tls_relay_cleanup(&relay);
@@ -107,6 +108,11 @@ finished:
     SSL_CTX_free(context);
     bp_net_close(remote);
     return ok;
+}
+
+int bp_dial_tcp(const char *address, const char *name)
+{
+    return bp_dial_carrier_stream(address, name, BP_TLS_TCP);
 }
 
 struct tcp_peer {

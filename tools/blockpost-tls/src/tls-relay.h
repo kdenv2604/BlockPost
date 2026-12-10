@@ -21,6 +21,17 @@ enum bp_net_result bp_tls_relay_attach(struct bp_tls_relay *relay,
 enum bp_net_result bp_tls_relay_handshake(struct bp_tls_relay *relay, uint64_t deadline_ms,
                                          int *native_error);
 
+/* До начала туннеля используются для ограниченного HTTP Upgrade заголовка.
+ * Чтение возвращает ровно доступные байты, не читая следующий буфер приложения. */
+enum bp_net_result bp_tls_relay_read_some(struct bp_tls_relay *relay, void *buffer,
+                                          size_t capacity, size_t *received,
+                                          uint64_t deadline_ms, int *native_error);
+enum bp_net_result bp_tls_relay_write_all(struct bp_tls_relay *relay, const void *buffer,
+                                          size_t length, uint64_t deadline_ms,
+                                          int *native_error);
+enum bp_net_result bp_tls_relay_close_write(struct bp_tls_relay *relay,
+                                            uint64_t deadline_ms, int *native_error);
+
 /* Вызвать после проверки TLS и, где требуется, ключа удалённого узла.
  * BP_NET_OK подтверждает оба направления TLS close_notify и выданный вывод. */
 enum bp_net_result bp_tls_relay_run(struct bp_tls_relay *relay, bp_socket plain_socket,

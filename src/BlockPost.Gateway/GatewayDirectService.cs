@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using BlockPost.Exchange;
@@ -91,14 +92,29 @@ internal static class GatewayDirectService
                 {
                     UseShellExecute = false,
                     CreateNoWindow = true,
+                    RedirectStandardInput = true,
                     RedirectStandardOutput = true
                 };
-                foreach (string argument in new[] { command, address, path, certificate, key })
+                foreach (string argument in new[] { command, address, path, certificate })
                     start.ArgumentList.Add(argument);
                 var process = Process.Start(start) ?? throw new IOException("Could not start the transport helper.");
                 processes.Add(process);
                 using var startup = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 startup.CancelAfter(timeout);
+                var keyFile = new FileInfo(key);
+                if (keyFile.Length is <= 0 or > 256 * 1024)
+                    throw new IOException("The direct TLS private key has an invalid size.");
+                byte[] keyBytes = new byte[checked((int)keyFile.Length)];
+                try
+                {
+                    await using var input = new FileStream(key, FileMode.Open, FileAccess.Read,
+                        FileShare.Read, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                    await input.ReadExactlyAsync(keyBytes, startup.Token);
+                    await process.StandardInput.BaseStream.WriteAsync(keyBytes, startup.Token);
+                    await process.StandardInput.BaseStream.FlushAsync(startup.Token);
+                }
+                finally { CryptographicOperations.ZeroMemory(keyBytes); }
+                process.StandardInput.Close();
                 byte[] status = new byte[1];
                 await process.StandardOutput.BaseStream.ReadExactlyAsync(status, startup.Token).AsTask().WaitAsync(startup.Token);
                 if (status[0] != 0)

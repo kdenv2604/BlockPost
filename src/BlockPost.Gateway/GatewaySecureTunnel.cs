@@ -108,11 +108,13 @@ internal sealed class GatewaySecureInbound(
     Func<DailyConnectionJournal> openJournal, TimeSpan timeout,
     int maximumConcurrentTunnels, Func<CancellationToken, CancellationTokenSource?> enterIncoming)
 {
+    private const string WssSubProtocol = "blockpost-inner-stream-v3";
     private readonly SemaphoreSlim _connections = new(maximumConcurrentTunnels, maximumConcurrentTunnels);
 
     public async Task RunAsync(HttpContext context, CancellationToken stopping)
     {
-        if (!context.WebSockets.IsWebSocketRequest)
+        if (!context.WebSockets.IsWebSocketRequest || context.WebSockets.WebSocketRequestedProtocols.Count != 1 ||
+            !string.Equals(context.WebSockets.WebSocketRequestedProtocols[0], WssSubProtocol, StringComparison.Ordinal))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -131,7 +133,7 @@ internal sealed class GatewaySecureInbound(
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
             }
-            using var wire = await context.WebSockets.AcceptWebSocketAsync();
+            using var wire = await context.WebSockets.AcceptWebSocketAsync(WssSubProtocol);
             // После Upgrade удалённый FIN может отменить HTTP-запрос раньше, чем
             // придут уже прочитанные WebSocket-кадры. Завершение проверяет TLS внутри туннеля,
             // а отзывать допуск и останавливать сеанс по-прежнему может служба.

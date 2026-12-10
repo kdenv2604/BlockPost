@@ -157,6 +157,111 @@ enum bp_net_result bp_tls_relay_handshake(struct bp_tls_relay *relay, uint64_t d
     return relay->received_peer_bytes ? BP_NET_FAILED : BP_NET_UNAVAILABLE;
 }
 
+static enum bp_net_result wait_for_tls_io(struct bp_tls_relay *relay, uint64_t deadline_ms,
+                                          int *native_error)
+{
+    if (relay->transport_eof && BIO_ctrl_pending(relay->wire) == 0)
+        return BP_NET_FAILED;
+    return wait_for_io(relay, BP_NET_INVALID_SOCKET, 0, deadline_ms, native_error);
+}
+
+enum bp_net_result bp_tls_relay_read_some(struct bp_tls_relay *relay, void *buffer,
+                                          size_t capacity, size_t *received,
+                                          uint64_t deadline_ms, int *native_error)
+{
+    if (received != NULL)
+        *received = 0;
+    if (relay == NULL || relay->stream == NULL || !relay->stream->handshake_verified
+        || buffer == NULL || capacity == 0 || received == NULL || deadline_ms == UINT64_MAX)
+        return BP_NET_FAILED;
+    while (bp_net_now_ms() < deadline_ms) {
+        int progress = 0;
+        if (!send_wire(relay, &progress, native_error)
+            || !receive_wire(relay, &progress, native_error))
+            return BP_NET_FAILED;
+        const enum bp_stream_result result = bp_tls_stream_read(relay->stream, buffer,
+                                                                 capacity, received);
+        if (result == BP_STREAM_OK) {
+            if (!send_wire(relay, &progress, native_error) || *received == 0)
+                return BP_NET_FAILED;
+            return BP_NET_OK;
+        }
+        if (result == BP_STREAM_EOF)
+            return BP_NET_EOF;
+        if (result != BP_STREAM_WANT_READ && result != BP_STREAM_WANT_WRITE)
+            return BP_NET_FAILED;
+        if (progress)
+            continue;
+        if (wait_for_tls_io(relay, deadline_ms, native_error) != BP_NET_OK)
+            return BP_NET_FAILED;
+    }
+    return BP_NET_FAILED;
+}
+
+enum bp_net_result bp_tls_relay_write_all(struct bp_tls_relay *relay, const void *buffer,
+                                          size_t length, uint64_t deadline_ms,
+                                          int *native_error)
+{
+    if (relay == NULL || relay->stream == NULL || !relay->stream->handshake_verified
+        || (buffer == NULL && length != 0) || deadline_ms == UINT64_MAX)
+        return BP_NET_FAILED;
+    const unsigned char *bytes = buffer;
+    size_t offset = 0;
+    while ((offset < length || BIO_ctrl_pending(relay->wire) != 0)
+           && bp_net_now_ms() < deadline_ms) {
+        int progress = 0;
+        if (!send_wire(relay, &progress, native_error)
+            || !receive_wire(relay, &progress, native_error))
+            return BP_NET_FAILED;
+        if (offset < length) {
+            const size_t count = length - offset > 16U * 1024U ? 16U * 1024U : length - offset;
+            size_t sent = 0;
+            const enum bp_stream_result result = bp_tls_stream_write(relay->stream,
+                                                                      bytes + offset, count, &sent);
+            if (result == BP_STREAM_OK) {
+                if (sent == 0 || sent > count)
+                    return BP_NET_FAILED;
+                offset += sent;
+                progress = 1;
+                if (!send_wire(relay, &progress, native_error))
+                    return BP_NET_FAILED;
+            } else if (result != BP_STREAM_WANT_READ && result != BP_STREAM_WANT_WRITE) {
+                return BP_NET_FAILED;
+            }
+        }
+        if (!progress && wait_for_tls_io(relay, deadline_ms, native_error) != BP_NET_OK)
+            return BP_NET_FAILED;
+    }
+    return offset == length && BIO_ctrl_pending(relay->wire) == 0
+        ? BP_NET_OK : BP_NET_FAILED;
+}
+
+enum bp_net_result bp_tls_relay_close_write(struct bp_tls_relay *relay,
+                                            uint64_t deadline_ms, int *native_error)
+{
+    if (relay == NULL || relay->stream == NULL || !relay->stream->handshake_verified
+        || deadline_ms == UINT64_MAX)
+        return BP_NET_FAILED;
+    while (bp_net_now_ms() < deadline_ms) {
+        int progress = 0;
+        if (!send_wire(relay, &progress, native_error)
+            || !receive_wire(relay, &progress, native_error))
+            return BP_NET_FAILED;
+        const enum bp_stream_result result = bp_tls_stream_close_write(relay->stream);
+        if (result == BP_STREAM_OK) {
+            if (!send_wire(relay, &progress, native_error))
+                return BP_NET_FAILED;
+            if (BIO_ctrl_pending(relay->wire) == 0)
+                return BP_NET_OK;
+        } else if (result != BP_STREAM_WANT_READ && result != BP_STREAM_WANT_WRITE) {
+            return BP_NET_FAILED;
+        }
+        if (!progress && wait_for_tls_io(relay, deadline_ms, native_error) != BP_NET_OK)
+            return BP_NET_FAILED;
+    }
+    return BP_NET_FAILED;
+}
+
 static int send_plain(bp_socket plain_socket, struct relay_buffer *buffer,
                       int *progress, int *native_error)
 {
