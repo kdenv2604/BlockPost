@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import signal
 import socket
 import socketserver
@@ -18,9 +19,15 @@ from queue import Queue
 
 
 HOST = "127.0.0.1"
+LOOPBACK_SOURCE = "127.0.0.1/32"
 GREETING = b"backend ready\n"
 TRAILER = b"backend received EOF\n"
-ML_DSA_87_OID = bytes.fromhex("0609608648016503040313")
+TLS_PROFILE = "blockpost-pq-tls13-v4"
+PEER_DIRECTIONS = {"incoming": "outgoing", "outgoing": "incoming"}
+BPI4_SPKIS = (
+    (2614, bytes.fromhex("30820A32300B060960864801650304031303820A2100")),
+    (120, bytes.fromhex("3076301006072A8648CE3D020106052B8104002203620004")),
+)
 
 
 def command(*args, env=None):
@@ -43,14 +50,30 @@ def write_json(path, value):
 
 
 def create_carrier_certificate(args, certificate, private_key, host=HOST):
-    if args.openssl is None:
-        command(args.helper, "generate-carrier-cert", host, certificate, private_key)
-    else:
-        command(args.openssl, "req", "-x509", "-newkey", "ML-DSA-87", "-noenc", "-days", "1",
-                "-subj", f"/CN={host}", "-addext", f"subjectAltName=IP:{host}",
-                "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
-                "-addext", "keyUsage=critical,digitalSignature", "-keyout", private_key, "-out", certificate)
+    command(args.openssl, "req", "-x509", "-newkey", "ML-DSA-87", "-noenc", "-days", "1",
+            "-subj", f"/CN={host}", "-addext", f"subjectAltName=IP:{host}",
+            "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
+            "-addext", "keyUsage=critical,digitalSignature", "-keyout", private_key, "-out", certificate)
     private_key.chmod(0o400)
+
+
+def parse_bpi4(encoded):
+    identity = base64.b64decode(encoded, validate=True)
+    assert base64.b64encode(identity).decode("ascii") == encoded, "Неканонический Base64 идентичности"
+    assert identity.startswith(b"BPI4") and len(identity) == 2742, "Неверная магия или размер BPI4"
+    # Префиксы фиксируют OID ML-DSA-87, OID ecPublicKey/secp384r1 и несжатую точку P-384.
+    offset = 4
+    keys = []
+    for expected_length, prefix in BPI4_SPKIS:
+        length = int.from_bytes(identity[offset:offset + 2], "big")
+        offset += 2
+        assert length == expected_length, "Неверная длина SPKI в BPI4"
+        key = identity[offset:offset + length]
+        assert len(key) == length and key.startswith(prefix), "Неканонический SPKI в BPI4"
+        keys.append(key)
+        offset += length
+    assert offset == len(identity), "Лишние байты в BPI4"
+    return identity, keys
 
 
 class Backend(socketserver.ThreadingTCPServer):
@@ -132,13 +155,12 @@ class Gateway:
         create_carrier_certificate(args, certificate, private_key)
         self.tls = dict(certificateFile=str(certificate), privateKeyFile=str(private_key))
         self.configure_direct()
-        init = self.call("init").splitlines()
-        assert len(init) == 1 and init[0].startswith("BLOCKPOST_PEER_IDENTITY="), init
-        self.peer_identity = init[0].split("=", 1)[1]
-        identity = base64.b64decode(self.peer_identity, validate=True)
-        assert identity.startswith(b"BPI3\x30") and ML_DSA_87_OID in identity[5:32]
-        digest = hashlib.sha256(identity)
-        self.fingerprint = "SHA256:" + digest.hexdigest().upper()
+        self.identities = self.read_identities()
+        self.identity_keys = {}
+        self.fingerprints = {}
+        for direction, encoded in self.identities.items():
+            identity, self.identity_keys[direction] = parse_bpi4(encoded)
+            self.fingerprints[direction] = "SHA384:" + hashlib.sha384(identity).hexdigest().upper()
 
     def configure(self, peer, *, peer_identity=None, unknown_route=False, wss_primary=None):
         entry = dict(authority=peer.authority, route=peer.route)
@@ -153,6 +175,8 @@ class Gateway:
             entry["tcp"] = f"tls://{HOST}:{peer.direct}"
         if peer_identity is not None:
             entry["peerIdentity"] = peer_identity
+        else:
+            entry["allowLearning"] = True
         routes = [entry]
         if unknown_route:
             routes.append(dict(entry, authority="unknown-remote.example:443", route="unknown-remote"))
@@ -173,10 +197,39 @@ class Gateway:
     def call(self, *args):
         return command(*self.launch, *args, env=self.env)
 
+    def read_identities(self):
+        init = self.call("init").splitlines()
+        assert len(init) == len(PEER_DIRECTIONS) and all("=" in line for line in init), init
+        values = dict(line.split("=", 1) for line in init)
+        names = {direction: f"BLOCKPOST_{direction.upper()}_PEER_IDENTITY" for direction in PEER_DIRECTIONS}
+        assert values.keys() == set(names.values()), init
+        return {direction: values[name] for direction, name in names.items()}
+
+    def expect_command_failure(self, exit_status, *args):
+        result = subprocess.run([*self.launch, *args], env=self.env, capture_output=True, text=True, timeout=30)
+        assert result.returncode == exit_status, (args, result)
+
+    def enable_learning(self, source=LOOPBACK_SOURCE):
+        assert self.call("learning", "enable", "2m", "--from", source).startswith("BLOCKPOST_LEARNING_ACTIVE")
+
+    def pending(self):
+        return json.loads(self.call("learning", "pending"))
+
     def report(self):
         report = json.loads(self.call("learning", "fingerprints"))
-        assert report["version"] == 3 and report["localFingerprint"] == self.fingerprint, report
+        assert report["version"] == 4, report
+        assert report["localIncomingFingerprint"] == self.fingerprints["incoming"], report
+        assert report["localOutgoingFingerprint"] == self.fingerprints["outgoing"], report
         return report
+
+    def check_journal_profile(self):
+        profiles = set()
+        for path in (self.directory / "journal").glob("connections-*.jsonl"):
+            for line in path.read_bytes().split(b"\n")[:-1]:
+                entry = json.loads(line)
+                if entry["outcome"] == "Allowed":
+                    profiles.add(entry["protectionProfile"])
+        assert profiles == {TLS_PROFILE}, (self.directory.name, profiles)
 
     def start(self, *, check_forbidden=True):
         assert self.process is None
@@ -208,7 +261,12 @@ class Gateway:
         result = subprocess.run([self.openssl, "s_client", "-connect", f"{HOST}:{self.wss}",
                                  "-tls1_3", "-groups", "X25519", "-alpn", "http/1.1", "-brief"],
                                 input=b"", capture_output=True, timeout=10)
-        assert result.returncode != 0 and b"alert number 40" in result.stderr.lower(), result
+        # Шлюз может закрыть сокет после отказа TLS до того, как клиент прочтёт alert.
+        diagnostic = result.stderr.lower()
+        negotiated = (b"connection established", b"protocol version:", b"ciphersuite:")
+        assert result.returncode != 0 and not any(marker in diagnostic for marker in negotiated), result
+        assert b"alert number 40" in diagnostic or b"unexpected eof while reading" in diagnostic, result
+        self.check_forbidden()
 
     def stop(self):
         service = self.process
@@ -285,7 +343,7 @@ def check_carrier_name_and_no_fallback(args, first, second, spare, backend):
     first.stop()
     second.stop()
     second.configure_direct(also_tcp=True)
-    first.configure(second, peer_identity=second.peer_identity, wss_primary=spare.wss)
+    first.configure(second, peer_identity=second.identities["incoming"], wss_primary=spare.wss)
     second.start()
     first.start()
     connect(first, second.authority, 200)
@@ -300,13 +358,28 @@ def check_carrier_name_and_no_fallback(args, first, second, spare, backend):
     spare.start(check_forbidden=False)
     rejected = subprocess.run([spare.helper, "dial-wss", f"{HOST}:{spare.wss}", HOST], input=b"",
                               capture_output=True, timeout=12)
-    assert rejected.returncode != 0 and rejected.stdout[:1] == b"\x02", rejected
+    assert rejected.returncode != 0 and rejected.stdout == b"\x02", rejected
     connect(first, second.authority, 502)
     assert backend.requests == requests, "Отказ проверки TLS ошибочно запустил запасной TCP"
     print("PASS Неверный SAN сертификата WSS остановил попытку без перехода на проверенный TCP", flush=True)
 
 
+def check_pending(gateway, partner, *directions):
+    rows = gateway.pending()
+    routes = {(direction, gateway.route if direction == "incoming" else partner.route) for direction in directions}
+    assert len(rows) == len(routes) and {(row["direction"], row["route"]) for row in rows} == routes, rows
+    assert all(row["isPending"] and row["fingerprint"] == partner.fingerprints[PEER_DIRECTIONS[row["direction"]]]
+               for row in rows), rows
+
+
 def run(args):
+    version = command(args.openssl, "version")
+    release = re.match(r"OpenSSL (\d+)\.(\d+)\.", version)
+    if release is None or tuple(map(int, release.groups())) < (3, 5):
+        raise RuntimeError(f"Для стендового сертификата требуется OpenSSL 3.5 или новее. Получен {version}")
+    helper_version = command(args.helper, "--version")
+    assert f"profile={TLS_PROFILE}" in helper_version.splitlines(), helper_version
+
     with ExitStack() as cleanup:
         root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="bp-q-"))).resolve()
         first_backend, second_backend = (cleanup.enter_context(Backend()) for _ in range(2))
@@ -315,61 +388,110 @@ def run(args):
         second = Gateway(root / "b", args, second_backend, "route-b", ports[3:6])
         spare = Gateway(root / "c", args, second_backend, "route-b",
                         (ports[6], ports[7] if args.wss else second.direct, second.wss if args.wss else ports[8]))
-        for gateway in (first, second, spare):
+        gateways = (first, second, spare)
+        for gateway in gateways:
             cleanup.callback(gateway.stop)
+        for index, algorithm in enumerate(("ML-DSA-87", "P-384")):
+            keys = {gateway.identity_keys[direction][index] for gateway in gateways for direction in PEER_DIRECTIONS}
+            assert len(keys) == len(gateways) * len(PEER_DIRECTIONS), algorithm
+        print("PASS Для входа и выхода созданы разные ключи ML-DSA-87 и P-384", flush=True)
         first.configure(second, unknown_route=True)
         second.configure(first)
-        spare.configure(second, peer_identity=second.peer_identity)
+        spare.configure(second, peer_identity=second.identities["incoming"])
         first.start()
         second.start()
-        if args.wss and args.openssl is not None:
+        if args.wss:
             first.check_classical_exchange_rejected()
-            print("PASS WSS отклонил клиента без обязательной группы ML‑KEM‑1024", flush=True)
+            print("PASS WSS отклонил клиента без обязательной группы SecP384r1MLKEM1024", flush=True)
 
         legacy = subprocess.run([*first.launch, "learning", "introduce", str(root / "legacy.json")],
                                 env=first.env, capture_output=True, timeout=10)
         assert legacy.returncode == 2, "Открыт старый вход знакомства"
 
+        first.expect_command_failure(2, "learning", "enable", "2m")
+        for duration, source in (("0m", LOOPBACK_SOURCE), ("61m", LOOPBACK_SOURCE), ("2m", "127.0.0.1/33")):
+            first.expect_command_failure(1, "learning", "enable", duration, "--from", source)
         assert first.call("learning", "status") == "BLOCKPOST_LEARNING_DISABLED"
         connect(first, second.authority, 502)
-        assert first.call("learning", "enable", "2m").startswith("BLOCKPOST_LEARNING_ACTIVE")
+        first.enable_learning()
         connect(first, second.authority, 502)
-        assert second.call("learning", "enable", "2m").startswith("BLOCKPOST_LEARNING_ACTIVE")
+        second.enable_learning("127.0.0.2/32")
+        connect(first, second.authority, 502)
+        assert not first.pending() and not second.pending()
+        assert second.call("learning", "disable") == "BLOCKPOST_LEARNING_DISABLED"
+        second.enable_learning()
         connect(first, "unknown-local.example:443", 403)
         connect(first, "unknown-remote.example:443", 502)
         assert not first.report()["peers"] and not second.report()["peers"]
         assert (first_backend.requests, second_backend.requests) == (0, 0)
-        print("PASS Окно обучения закрыто по умолчанию, незаданные маршруты запрещены", flush=True)
+        print("PASS Закрытое окно, неверные срок и CIDR, чужой адрес и незаданные маршруты отклонены", flush=True)
 
         try:
-            connect(first, second.authority, 200)
+            connect(first, second.authority, 403)
         except Exception:
             for path in sorted(root.glob("*/serve.log")):
                 print(path.read_text(encoding="utf-8", errors="replace"), flush=True)
             for path in sorted(root.glob("*/journal/**/*.jsonl")):
                 print(path.read_text(encoding="utf-8"), flush=True)
             raise
-        connect(second, first.authority, 200)
+        check_pending(first, second, "outgoing")
+        check_pending(second, first, "incoming")
+        assert (first_backend.requests, second_backend.requests) == (0, 0)
+        first.expect_command_failure(1, "learning", "approve", second.fingerprints["incoming"])
+        second.expect_command_failure(1, "learning", "reject", first.fingerprints["outgoing"])
+        for gateway, fingerprint in ((first, second.fingerprints["incoming"]),
+                                     (second, first.fingerprints["outgoing"])):
+            assert gateway.call("learning", "disable") == "BLOCKPOST_LEARNING_DISABLED"
+            assert gateway.call("learning", "reject", fingerprint) == "BLOCKPOST_LEARNING_REJECTED 1"
+            assert not gateway.pending() and not gateway.report()["peers"]
+        print("PASS Первый CONNECT вернул 403 и оставил кандидата. После закрытия окна заявку отклонили", flush=True)
+
+        first.enable_learning()
+        second.enable_learning()
+        connect(first, second.authority, 403)
+        connect(second, first.authority, 403)
+        assert (first_backend.requests, second_backend.requests) == (0, 0)
+        for gateway, partner in ((first, second), (second, first)):
+            check_pending(gateway, partner, "incoming", "outgoing")
+            assert gateway.call("learning", "disable") == "BLOCKPOST_LEARNING_DISABLED"
+        connect(first, second.authority, 502)
+        assert (first_backend.requests, second_backend.requests) == (0, 0)
+
         reports = first.report(), second.report()
         for report, peer in zip(reports, (second, first)):
             assert len(report["peers"]) == 2, report
-            assert {item["fingerprint"] for item in report["peers"]} == {peer.fingerprint}, report
-            assert {item["binding"]["direction"] for item in report["peers"]} == {"incoming", "outgoing"}, report
-        print("PASS Два существующих маршрута выучены без общего УЦ, данные и EOF прошли в обе стороны", flush=True)
-
+            observed = {item["binding"]["direction"]: item["fingerprint"] for item in report["peers"]}
+            assert observed == {direction: peer.fingerprints[other] for direction, other in PEER_DIRECTIONS.items()}, report
         for gateway, partner in ((first, reports[1]), (second, reports[0])):
             path = root / "fingerprints.json"
             write_json(path, partner)
             comparison = json.loads(gateway.call("learning", "compare", path))
-            assert [entry["status"] for entry in comparison["peers"]] == ["matched", "matched"], comparison
-            write_json(path, dict(partner, localFingerprint=spare.fingerprint))
+            assert comparison["version"] == 4, comparison
+            assert comparison["peerIncomingFingerprint"] == partner["localIncomingFingerprint"], comparison
+            assert comparison["peerOutgoingFingerprint"] == partner["localOutgoingFingerprint"], comparison
+            statuses = {entry["expected"]["binding"]["direction"]: entry["status"] for entry in comparison["peers"]}
+            assert statuses == {"incoming": "matched", "outgoing": "matched"}, comparison
+            write_json(path, dict(partner, localIncomingFingerprint=spare.fingerprints["incoming"]))
             conflict = json.loads(gateway.call("learning", "compare", path))
-            assert [entry["status"] for entry in conflict["peers"]] == ["possible-conflict"] * 2, conflict
+            statuses = {entry["expected"]["binding"]["direction"]: entry["status"] for entry in conflict["peers"]}
+            assert statuses == {"incoming": "matched", "outgoing": "possible-conflict"}, conflict
         assert (first.report(), second.report()) == reports
-        print("PASS Полные отпечатки SHA-256 сверены, расхождение обнаружено без перезаписи", flush=True)
+        print("PASS Полные отпечатки SHA-384 сверены, расхождение обнаружено без перезаписи", flush=True)
+
+        for fingerprint in second.fingerprints.values():
+            assert first.call("learning", "approve", fingerprint) == "BLOCKPOST_LEARNING_APPROVED 1"
+        connect(first, second.authority, 502)
+        assert (first_backend.requests, second_backend.requests) == (0, 0)
+        for fingerprint in first.fingerprints.values():
+            assert second.call("learning", "approve", fingerprint) == "BLOCKPOST_LEARNING_APPROVED 1"
+        assert not first.pending() and not second.pending()
+        connect(first, second.authority, 200)
+        connect(second, first.authority, 200)
+        first.check_journal_profile()
+        second.check_journal_profile()
+        print("PASS После взаимного одобрения CONNECT 200, данные и EOF прошли в обе стороны", flush=True)
 
         for gateway in (first, second):
-            assert gateway.call("learning", "disable") == "BLOCKPOST_LEARNING_DISABLED"
             gateway.stop()
             gateway.start()
             assert gateway.call("learning", "status") == "BLOCKPOST_LEARNING_DISABLED"
@@ -390,13 +512,13 @@ def run(args):
         second.stop()
         spare.start()
         for gateway in (first, spare):
-            gateway.call("learning", "enable", "2m")
+            gateway.enable_learning()
         requests = second_backend.requests
         connect(first, second.authority, 502)
         assert first.report() == reports[0] and second_backend.requests == requests
         spare.stop()
         second.start()
-        second.call("learning", "enable", "2m")
+        second.enable_learning()
 
         # Другой ключ с того же loopback-адреса не заменит входящий pin даже при открытом окне.
         spare.direct = ports[7]
@@ -416,7 +538,8 @@ if __name__ == "__main__":
     parser.add_argument("application", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("sqlite", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--dotnet", default="dotnet")
-    parser.add_argument("--openssl", help="OpenSSL 3.5+ для независимой генерации сертификатов ML-DSA-87")
+    parser.add_argument("--openssl", required=True,
+                        help="Исполняемый файл OpenSSL 3.5+ для стендовых сертификатов ML-DSA-87")
     parser.add_argument("--helper", required=True, type=lambda path: Path(path).resolve(strict=True))
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--wss", action="store_true")

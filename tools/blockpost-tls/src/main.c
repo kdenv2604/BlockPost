@@ -3,7 +3,10 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "dual-keys.h"
+#include "inner-command.h"
 #include "net-socket.h"
+#include "root-command.h"
 #include "stdio-bridge.h"
 #include "transport-quic.h"
 #include "transport-tcp.h"
@@ -71,7 +74,7 @@ static int run(int argc, char **argv)
     }
 
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
-        printf("BlockPost.Quic %s\nsource=%s\n%s\nprofile=blockpost-pq-tls13-v4\nstage=M3-quic\n",
+        printf("BlockPost.Quic %s\nsource=%s\n%s\nprofile=blockpost-pq-tls13-v4\nstage=M6-root-binding\n",
                BP_RELEASE_VERSION, BP_REVISION, OpenSSL_version(OPENSSL_VERSION));
         return 0;
     }
@@ -82,24 +85,39 @@ static int run(int argc, char **argv)
     const int serve_wss = argc > 1 && strcmp(argv[1], "serve-wss") == 0;
     const int dial_quic = argc > 1 && strcmp(argv[1], "dial-inner") == 0;
     const int serve_quic = argc > 1 && strcmp(argv[1], "serve-inner") == 0;
-    if (!dial && !serve && !dial_wss && !serve_wss && !dial_quic && !serve_quic) {
+    const int generate = argc > 1 && strcmp(argv[1], "identity-generate") == 0;
+    const int public_identity = argc > 1 && strcmp(argv[1], "identity-public") == 0;
+    const int root_generate = argc > 1 && strcmp(argv[1], "root-generate") == 0;
+    const int root_sign = argc > 1 && strcmp(argv[1], "root-sign") == 0;
+    const int auth = argc > 1 && strcmp(argv[1], "auth-inner") == 0;
+    if (!dial && !serve && !dial_wss && !serve_wss && !dial_quic && !serve_quic
+        && !generate && !public_identity && !root_generate && !root_sign && !auth) {
         fputs("BlockPost.Quic: unrecognized command\n", stderr);
         return 2;
     }
     if (!bp_stdio_prepare())
         return 1;
-    if (((dial || dial_wss || dial_quic) && argc != 4)
+    if (((dial || dial_wss || dial_quic) && argc != 4 && argc != 5)
         || ((serve || serve_wss || serve_quic) && argc != 5)
+        || ((generate || public_identity || root_generate || root_sign) && argc != 2)
+        || (auth && (argc != 4
+                     || (strcmp(argv[2], "client") != 0 && strcmp(argv[2], "server") != 0)))
         || bp_net_init(NULL) != BP_NET_OK) {
         (void)bp_write_transport_status(BP_TRANSPORT_REJECTED);
         return 1;
     }
-    const int ok = dial ? bp_dial_tcp(argv[2], argv[3])
+    const char *client_certificate = argc == 5 ? argv[4] : NULL;
+    const int ok = dial ? bp_dial_tcp(argv[2], argv[3], client_certificate)
         : serve ? bp_serve_tcp(argv[2], argv[3], argv[4])
-        : dial_wss ? bp_dial_wss(argv[2], argv[3])
+        : dial_wss ? bp_dial_wss(argv[2], argv[3], client_certificate)
         : serve_wss ? bp_serve_wss(argv[2], argv[3], argv[4])
-        : dial_quic ? bp_dial_quic(argv[2], argv[3])
-        : bp_serve_quic(argv[2], argv[3], argv[4]);
+        : dial_quic ? bp_dial_quic(argv[2], argv[3], client_certificate)
+        : serve_quic ? bp_serve_quic(argv[2], argv[3], argv[4])
+        : generate ? bp_identity_generate()
+        : public_identity ? bp_identity_public()
+        : root_generate ? bp_root_generate()
+        : root_sign ? bp_root_sign()
+        : bp_auth_inner(strcmp(argv[2], "server") == 0 ? BP_TLS_SERVER : BP_TLS_CLIENT, argv[3]);
     bp_net_cleanup();
     return ok ? 0 : 1;
 }

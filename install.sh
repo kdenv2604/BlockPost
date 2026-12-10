@@ -8,13 +8,18 @@ fail() {
 }
 
 if [ "${1:-}" = --help ]; then
-    printf '%s\n' 'Usage: sudo sh install.sh [version]' \
-        'Prepare a fresh BlockPost Gateway installation on Linux with systemd. The default is 1.3.0.'
+    printf '%s\n' 'Usage: sudo sh install.sh <4.x.y>' \
+        'Install a published, signed 4.x release on a fresh Linux system with systemd.' \
+        'Use a trusted local checkout with the two public signing keys in release-keys/.'
     exit 0
 fi
-[ "$#" -le 1 ] || fail 'expected at most one release version'
-version=${1:-1.3.0}
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'use a release version such as 1.3.0'
+[ "$#" -eq 1 ] || fail 'specify the exact version of a signed 4.x release'
+version=$1
+case $version in
+    *[!0-9.]*) fail 'expected a release version in 4.x.y format' ;;
+esac
+printf '%s\n' "$version" | LC_ALL=C grep -Eq '^4\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
+    fail 'expected a release version in 4.x.y format'
 [ "$(uname -s)" = Linux ] || fail 'this installer targets Linux'
 case $(uname -m) in
     x86_64) arch=x64 ;;
@@ -22,6 +27,9 @@ case $(uname -m) in
     *) fail 'this installer supports Linux x64 and ARM64' ;;
 esac
 [ "$(id -u)" -eq 0 ] || fail 'run the installer with sudo'
+script_dir=$(dirname -- "$(readlink -f -- "$0")")
+. "$script_dir/tools/release-verification.sh"
+release_require_openssl
 
 service_user=blockpost-gateway
 app_dir=/opt/blockpost-gateway
@@ -47,16 +55,23 @@ esac
 stage=$(mktemp -d -- /opt/.blockpost-install.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
-archive="BlockPost-Gateway-Post-Quantum-$version-linux-$arch.tar.gz"
-release_url="https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/download/v$version"
-for file in "$archive" "$archive.sha256"; do
-    curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 120 \
-        --proto '=https' --proto-redir '=https' --output "$stage/$file" "$release_url/$file"
+archive="BlockPost-Quantum-Safe-Gateway-$version-linux-$arch.tar.gz"
+release_url="https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/download/v$version"
+release_prepare_public_keys "$script_dir/release-keys" "$stage"
+download() {
+    curl --disable --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 120 \
+        --proto '=https' --proto-redir '=https' --output "$stage/$1" "$release_url/$1" ||
+        fail "cannot download signed release file: $1"
+}
+for file in SHA384SUMS SHA384SUMS.slhdsa-shake-256s.sig SHA384SUMS.mldsa87.sig; do
+    download "$file"
 done
-read -r digest filename extra < "$stage/$archive.sha256"
-[ "$filename" = "$archive" ] && [ -z "$extra" ] &&
-    printf '%s\n' "$digest" | grep -Eq '^[0-9a-f]{64}$' || fail 'unexpected release checksum format'
-(cd "$stage" && printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --strict -) || fail 'release checksum mismatch'
+release_verify_signatures "$stage"
+digest=$(release_manifest_digest "$stage/SHA384SUMS" "$archive") ||
+    fail 'the signed SHA384SUMS must contain exactly one entry for the requested archive'
+download "$archive"
+(cd "$stage" && printf '%s  %s\n' "$digest" "$archive" | sha384sum --check --strict -) ||
+    fail 'release checksum mismatch'
 
 mkdir -- "$stage/release"
 tar -xzf "$stage/$archive" -C "$stage/release" --no-same-owner --no-same-permissions
@@ -89,6 +104,6 @@ done
 chmod 0755 "$release/app"
 mv -T -- "$release/app" "$app_dir"
 
-printf '%s\n' "BlockPost Gateway Post-Quantum $version files installed." \
+printf '%s\n' "BlockPost Quantum-Safe Gateway $version files installed." \
     'Configure the route and trusted peers, then initialize the vault and configure the transport before starting the service.' \
-    'https://github.com/kdenv2604/BlockPost-Post-Quantum/blob/main/docs/DEPLOY.md'
+    'https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/main/docs/DEPLOY.md'

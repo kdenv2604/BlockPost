@@ -11,6 +11,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup Condition="'$(BlockPostGatewayOnly)' == 'true'">
+    <InternalsVisibleTo Include="BlockPost.Gateway" />
     <!-- Старый сервер обмена и его наборы ключей не входят в новую поставку шлюза. -->
     <Compile Remove="Exchange/ExchangeHttpTransport.cs;Exchange/ExchangeProtocol.cs;Exchange/GatewayHttpExchange.cs;Exchange/PeerIntroductionProtocol.cs;Exchange/PullExchangeProtocol.cs;Exchange/PullHttpExchange.cs;Exchange/TunnelFrameCodec.cs;Exchange/TunnelProtocol.cs;Exchange/TunnelPump.cs;Security/ServerExchangeKeyStore.cs;Security/VaultExchangeKeyStore.cs" />
   </ItemGroup>

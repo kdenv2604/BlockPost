@@ -6,7 +6,7 @@
 |---|---|---|
 | `amd64` | `*-freebsd-x64.tar.gz` | `app/quic/freebsd-x64/BlockPost.Quic` |
 | `arm64` | `*-freebsd-arm64.tar.gz` | `app/quic/freebsd-arm64/BlockPost.Quic` |
-| `i386` | общий архив для Linux x64 и FreeBSD i386 | `app/quic/freebsd-i386/BlockPost.Quic` |
+| `i386` | `*-freebsd-i386.tar.gz` | `app/quic/freebsd-i386/BlockPost.Quic` |
 
 ## Установить среду выполнения
 
@@ -28,7 +28,9 @@ install -d -m 0700 -o blockpost -g blockpost /var/db/blockpost-gateway
 install -d -m 0750 -o blockpost -g blockpost /var/run/blockpost-gateway
 ```
 
-Скопируйте примеры `exchange.json`, `trust.json`, `direct.json` и `outbound.json` из `deploy/gateway`, уберите `.example` и подставьте свои пути. `exchange.json` должен указывать на `/var/run/blockpost-gateway/tunnel.sock`, путь `/var/db/blockpost-gateway/exchange.sqlite` и физический файл библиотеки SQLite. Для получения пути выполните `realpath /usr/local/lib/libsqlite3.so.0`. Выберите порт сервиса, который слушает локально. В `trust.json` добавьте доверенных партнёров или сохраните `[]`, если будете знакомить шлюзы в режиме обучения.
+Скопируйте примеры `exchange.json`, `trust.json`, `direct.json` и `outbound.json` из `deploy/gateway`, уберите `.example` и подставьте свои пути. `exchange.json` должен указывать на `/var/run/blockpost-gateway/tunnel.sock`, путь `/var/db/blockpost-gateway/exchange.sqlite` и физический файл библиотеки SQLite. Для получения пути выполните `realpath /usr/local/lib/libsqlite3.so.0`. Выберите порт сервиса, который слушает локально. В `trust.json` добавьте доверенных партнёров или сохраните `[]`, если будете знакомить шлюзы в режиме обучения. Перед запуском сделайте `trust.json` доступным только учётной записи службы `blockpost`, с правами `0400` или `0600`.
+
+Для 64 одновременных входящих туннелей задайте `"maximumConcurrentTunnels": 64` в `/usr/local/etc/blockpost-gateway/exchange.json` и перезапустите службу `rc.d`, которая запускает Gateway. [Лимиты и проверка нагрузки](DEPLOY.md#gateway-capacity)
 
 Нативный помощник нужен для QUIC, WSS, TLS/TCP и внутреннего TLS. Gateway находит его в каталоге `quic` внутри приложения по архитектуре процесса. Для нестандартного каталога задайте абсолютный путь в `quicHelper` или `BLOCKPOST_QUIC_HELPER`. Например, на FreeBSD x64 это `/usr/local/libexec/blockpost-gateway/quic/freebsd-x64/BlockPost.Quic`. Сохраните режим `0755`.
 
@@ -70,4 +72,4 @@ gateway serve
 
 ## Проверить обмен
 
-Выполните `gateway direction status`, затем проверьте CONNECT с разрешённым назначением и HTTPS-ответ `403` на порту WSS с клиента, который поддерживает ML‑KEM‑1024 и ML‑DSA‑87 в TLS и доверяет цепочке. При `gateway direction incoming off` действующий входящий туннель должен сразу закрыться. Исходящее направление продолжит работать. Для знакомства выполните `gateway learning enable 2m` на обоих шлюзах и подключитесь по существующему маршруту. После подключения закройте окно и сверьте полные отпечатки. При переходе с прежнего профиля переиздайте транспортные сертификаты и выполните `gateway init pq` до запуска службы. [Проверка HTTPS](DEPLOY.md#gateway-probe) · [Обучение и CONNECT](DEPLOY.md#gateway-learning) · [Переход с прежнего профиля](DEPLOY.md#gateway-migration)
+Выполните `gateway direction status`, затем проверьте CONNECT с разрешённым назначением и HTTPS-ответ `403` на порту WSS с клиента, который поддерживает ML‑KEM‑1024 и ML‑DSA‑87 в TLS и доверяет цепочке. При `gateway direction incoming off` действующий входящий туннель должен сразу закрыться. Исходящее направление продолжит работать. Для знакомства откройте окна с IP или CIDR партнёров, затем сверьте и подтвердите отпечатки по общей инструкции. При переходе с прежнего профиля переиздайте транспортные сертификаты и выполните `gateway init pq` до запуска службы. [Проверка HTTPS](DEPLOY.md#gateway-probe) · [Обучение и CONNECT](DEPLOY.md#gateway-learning) · [Переход с прежнего профиля](DEPLOY.md#gateway-migration)

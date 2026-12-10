@@ -10,14 +10,23 @@ internal sealed class GatewayState
     private readonly string _cardDirectory;
     private readonly string _dataDirectory;
     private readonly string _journalDirectory;
-    private readonly GatewayPqIdentityStore _keys;
+    private readonly GatewayPqIdentityStore _incomingKeys;
+    private readonly GatewayPqIdentityStore _outgoingKeys;
 
-    public GatewayState(string stateDirectory, GatewayPqIdentityStore keys)
+    public GatewayState(string stateDirectory, GatewayPqIdentityStore incomingKeys, GatewayPqIdentityStore outgoingKeys)
     {
+        ArgumentNullException.ThrowIfNull(incomingKeys);
+        ArgumentNullException.ThrowIfNull(outgoingKeys);
+        if (incomingKeys.Direction != "incoming")
+            throw new ArgumentException("Требуется хранилище входящих ключей Gateway.", nameof(incomingKeys));
+        if (outgoingKeys.Direction != "outgoing")
+            throw new ArgumentException("Требуется хранилище исходящих ключей Gateway.", nameof(outgoingKeys));
+
         _cardDirectory = Path.Combine(stateDirectory, "card");
         _dataDirectory = Path.Combine(stateDirectory, "data");
         _journalDirectory = Path.Combine(stateDirectory, "journal");
-        _keys = keys;
+        _incomingKeys = incomingKeys;
+        _outgoingKeys = outgoingKeys;
         Gate = new(_cardDirectory, _dataDirectory);
     }
 
@@ -26,7 +35,8 @@ internal sealed class GatewayState
 
     public void ValidateReadyState(string directory, Guid installationId)
     {
-        using var storedKeys = _keys.Load();
+        using var incomingKeys = _incomingKeys.Load();
+        using var outgoingKeys = _outgoingKeys.Load();
         _ = OpenJournal();
     }
 

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using System.Security.Cryptography.X509Certificates;
 using BlockPost;
 using BlockPost.Administration;
 using BlockPost.Exchange;
@@ -15,11 +16,19 @@ try
         return 0;
     }
 
-    if (args is not (["init"] or ["init", "pq"] or ["serve"] or ["learning", "status" or "disable" or "fingerprints"] or
-        ["learning", "enable" or "compare", _] or ["direction", "status"] or
+    if (args is not (["init"] or ["init", "pq"] or ["serve"] or
+        ["learning", "status" or "disable" or "fingerprints" or "pending"] or
+        ["learning", "enable", _, "--from", _] or ["learning", "compare" or "approve" or "reject", _] or
+        ["identity", "init-root" or "rotate", "incoming" or "outgoing", "--not-after", _] or
+        ["peer", "list"] or ["peer", "revoke", _] or ["peer", "min-serial", _, _] or
+        ["direction", "status"] or
         ["direction", "incoming" or "outgoing", "on" or "off"]))
     {
-        Console.Error.WriteLine("Usage: BlockPost.Gateway.dll init [pq] | serve | --version | learning status | learning disable | learning enable <duration> | learning fingerprints | learning compare <peer.json>");
+        Console.Error.WriteLine("Usage: BlockPost.Gateway.dll init [pq] | serve | --version");
+        Console.Error.WriteLine("       BlockPost.Gateway.dll learning enable <duration> --from <IP|CIDR>[,<IP|CIDR>...] | learning <status|disable|fingerprints|pending>");
+        Console.Error.WriteLine("       BlockPost.Gateway.dll learning compare <peer.json> | learning <approve|reject> <SHA384:fingerprint>");
+        Console.Error.WriteLine("       BlockPost.Gateway.dll identity <init-root|rotate> <incoming|outgoing> --not-after <UTC timestamp>");
+        Console.Error.WriteLine("       BlockPost.Gateway.dll peer list | peer revoke <fingerprint> | peer min-serial <root-fingerprint> <serial>");
         Console.Error.WriteLine("       BlockPost.Gateway.dll direction status | direction <incoming|outgoing> <on|off>");
         return 2;
     }
@@ -44,10 +53,13 @@ try
         return 0;
     }
 
-    var keys = new GatewayPqIdentityStore(RequiredAbsolutePath("BLOCKPOST_VAULT_DB"), settings.SqliteLibrary,
-        RequiredAbsolutePath("BLOCKPOST_VAULT_KEY_FILE"), RequiredSetting("BLOCKPOST_VAULT_SCOPE"));
+    string vaultPath = RequiredAbsolutePath("BLOCKPOST_VAULT_DB");
+    string vaultKey = RequiredAbsolutePath("BLOCKPOST_VAULT_KEY_FILE");
+    string vaultScope = RequiredSetting("BLOCKPOST_VAULT_SCOPE");
+    var incomingKeys = new GatewayPqIdentityStore(vaultPath, settings.SqliteLibrary, vaultKey, vaultScope, "incoming");
+    var outgoingKeys = new GatewayPqIdentityStore(vaultPath, settings.SqliteLibrary, vaultKey, vaultScope, "outgoing");
     var stateDirectory = Path.GetDirectoryName(Path.GetFullPath(settings.DatabaseFile))!;
-    var state = new GatewayState(stateDirectory, keys);
+    var state = new GatewayState(stateDirectory, incomingKeys, outgoingKeys);
     var routes = new TcpRouteTable(settings.TcpRoutes);
     var httpRoutes = new HttpRouteTable([]);
 
@@ -62,8 +74,13 @@ try
         // Provisioning is an explicit operator action. The service startup below only reads state.
         using var operation = state.LockProvisioning();
         using var identityTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
-        Task<GatewayPqIdentity> ProvisionIdentityAsync() =>
-            keys.CreateOrLoadAsync(token => GatewayPqChannel.GeneratePrivateKeyAsync(helper, token), identityTimeout.Token);
+        async Task ProvisionIdentitiesAsync()
+        {
+            using var incoming = await incomingKeys.CreateOrLoadAsync(
+                token => GatewayPqChannel.GeneratePrivateKeyAsync(helper, token), identityTimeout.Token);
+            using var outgoing = await outgoingKeys.CreateOrLoadAsync(
+                token => GatewayPqChannel.GeneratePrivateKeyAsync(helper, token), identityTimeout.Token);
+        }
         if (args.Length == 2)
         {
             // Старая установка подтверждается по карточке и журналу повторов. Её закрытый
@@ -71,7 +88,10 @@ try
             var oldBlacklist = BlacklistStore.OpenExistingExternal(settings.DatabaseFile, settings.SqliteLibrary);
             var existing = state.Gate.OpenExisting((_, id) => oldBlacklist.OpenReplayStore(id));
             oldBlacklist.OpenLearningStore(existing).Disable();
-            using var migrated = await ProvisionIdentityAsync();
+            var oldLearning = new GatewayLearningStore(settings.DatabaseFile, existing);
+            oldLearning.Initialize();
+            oldLearning.Disable();
+            await ProvisionIdentitiesAsync();
         }
         else
         {
@@ -96,7 +116,7 @@ try
 
                 if (preparingId is { } id)
                 {
-                    using var provisioned = await ProvisionIdentityAsync();
+                    await ProvisionIdentitiesAsync();
                     BlacklistStore.OpenExternal(settings.DatabaseFile, settings.SqliteLibrary)
                         .OpenReplayStore(id, initialize: true);
                 }
@@ -104,53 +124,122 @@ try
             }
         }
 
-        using var configured = keys.Load();
-        Console.WriteLine($"BLOCKPOST_PEER_IDENTITY={await GatewayPqChannel.ReadPublicIdentityAsync(helper, configured, identityTimeout.Token)}");
+        var (incomingIdentity, outgoingIdentity) = await ReadAdvertisedIdentitiesAsync(identityTimeout.Token);
+        Console.WriteLine($"BLOCKPOST_INCOMING_PEER_IDENTITY={incomingIdentity}");
+        Console.WriteLine($"BLOCKPOST_OUTGOING_PEER_IDENTITY={outgoingIdentity}");
         return 0;
     }
 
     var readyId = state.Gate.OpenExisting(ValidateInstallation);
-    var blacklist = BlacklistStore.OpenExistingExternal(settings.DatabaseFile, settings.SqliteLibrary);
-    var learning = blacklist.OpenLearningStore(readyId);
-    var peers = new GatewayPeerStore(stateDirectory);
+    _ = BlacklistStore.OpenExistingExternal(settings.DatabaseFile, settings.SqliteLibrary);
+    var learning = new GatewayLearningStore(settings.DatabaseFile, readyId);
+    learning.Initialize();
+    var peerPolicy = new GatewayPeerPolicy(settings.DatabaseFile, readyId);
+    peerPolicy.Initialize();
+    if (args is ["identity", var operationName, var direction, "--not-after", var notAfterText])
+    {
+        if (!DateTimeOffset.TryParseExact(notAfterText, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out var notAfter) || notAfter <= DateTimeOffset.UtcNow)
+            throw new FormatException("Укажите будущий срок в UTC в формате yyyy-MM-ddTHH:mm:ssZ.");
+
+        using var operation = state.LockProvisioning();
+        using var rotation = new CancellationTokenSource(TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
+        var keys = direction == "incoming" ? incomingKeys : outgoingKeys;
+        using var current = keys.Load();
+        bool first = operationName == "init-root";
+        if (first ? current.Generation != 0 : current.Generation == 0)
+            throw new InvalidOperationException("Для существующего корня используйте rotate. Для новой настройки выполните init-root.");
+        using var root = first ? await keys.CreateOrLoadRootAsync(token => GatewayPqChannel.GenerateRootAsync(helper, token),
+            rotation.Token) : keys.LoadRoot();
+        ulong generation = checked(current.Generation + 1);
+        byte[] payload = first ? current.CopyPayload() : await GatewayPqChannel.GeneratePrivateKeyAsync(helper, rotation.Token);
+        try
+        {
+            using var next = GatewayPqIdentity.Create(payload);
+            string publicKey = await GatewayPqChannel.ReadPublicIdentityAsync(helper, next, rotation.Token);
+            byte[] publicIdentity = GatewayPeerIdentity.Parse(publicKey);
+            byte[] proof = await GatewayPqChannel.SignRootAsync(helper, root, publicIdentity, generation,
+                notAfter.ToUnixTimeSeconds(), rotation.Token);
+            if (!keys.TryRotate(current, root, payload, publicIdentity, proof))
+                throw new InvalidOperationException("Поколение ключей уже изменилось. Повторите команду.");
+            Console.WriteLine($"BLOCKPOST_PEER_IDENTITY={Convert.ToBase64String(root.RootIdentity.Span)}");
+            Console.WriteLine($"BLOCKPOST_IDENTITY_GENERATION={generation} expires={notAfter:O}");
+            return 0;
+        }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(payload); }
+    }
+    if (args[0] == "peer")
+    {
+        if (args[1] == "list")
+            Console.WriteLine(System.Text.Encoding.UTF8.GetString(CompactJose.Serialize(learning.ListPeers())));
+        else
+        {
+            ulong? minimum = args is ["peer", "min-serial", _, var serial] ?
+                ulong.Parse(serial, NumberStyles.None, CultureInfo.InvariantCulture) : null;
+            Console.WriteLine(await GatewayDirectionControl.RequestPeerActionAsync(controlPath, args[2], minimum));
+        }
+        return 0;
+    }
     if (args[0] == "learning")
     {
         if (args[1] is "fingerprints" or "compare")
         {
-            using var identity = keys.Load();
             using var identityTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
-            string publicKey = await GatewayPqChannel.ReadPublicIdentityAsync(helper, identity, identityTimeout.Token);
+            var (incomingIdentity, outgoingIdentity) = await ReadAdvertisedIdentitiesAsync(identityTimeout.Token);
+            var reports = new GatewayPeerReport(learning);
             Console.WriteLine(args is ["learning", "compare", var peerFile]
-                ? peers.Compare(publicKey, ReadPeerReport(peerFile))
-                : peers.Report(publicKey));
+                ? reports.Compare(incomingIdentity, outgoingIdentity, ReadPeerReport(peerFile))
+                : reports.Report(incomingIdentity, outgoingIdentity));
             return 0;
         }
 
-        var status = args switch
+        if (args is ["learning", "pending"])
         {
-            ["learning", "enable", var duration] => learning.Enable(ParseDuration(duration)),
-            ["learning", "disable"] => learning.Disable(),
-            _ => learning.ReadStatus()
-        };
-        Console.WriteLine(status.IsActive ? $"BLOCKPOST_LEARNING_ACTIVE expires={status.ExpiresAtUtc:O}" : "BLOCKPOST_LEARNING_DISABLED");
+            Console.WriteLine(System.Text.Encoding.UTF8.GetString(CompactJose.Serialize(learning.ListPeers(pendingOnly: true))));
+            return 0;
+        }
+        if (args is ["learning", "approve" or "reject", var fingerprint])
+        {
+            bool approve = args[1] == "approve";
+            int resolved = approve ? learning.Approve(fingerprint) : learning.Reject(fingerprint);
+            Console.WriteLine(approve ? $"BLOCKPOST_LEARNING_APPROVED {resolved}" : $"BLOCKPOST_LEARNING_REJECTED {resolved}");
+            return resolved > 0 ? 0 : 1;
+        }
+        if (args is ["learning", "disable"])
+            learning.Disable();
+        var status = args is ["learning", "enable", var duration, "--from", var sources]
+            ? learning.Enable(ParseDuration(duration), sources) : learning.ReadStatus();
+        Console.WriteLine(status is null ? "BLOCKPOST_LEARNING_DISABLED" : $"BLOCKPOST_LEARNING_ACTIVE expires={status.ExpiresAtUtc:O}");
         return 0;
     }
 
-    var trust = new GatewayTrustRegistry(settings.TrustFile, httpRoutes, routes, validateIdentity: GatewayPeerIdentity.Parse);
+    var trust = new GatewayTrustRegistry(settings.TrustFile, httpRoutes, routes, validateIdentity: GatewayPeerIdentity.ParseReference);
     using var directions = new GatewayDirectionControl(stateDirectory);
     var transportTimeout = TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds);
-    GatewayPqIdentity LoadIdentity()
+    GatewayPqIdentity LoadIdentity(GatewayPqIdentityStore keys)
     {
         if (state.Gate.OpenExisting(ValidateInstallation) != readyId)
             throw new InvalidOperationException("The installation changed while the Gateway was running.");
         return keys.Load();
     }
 
-    var tunnel = new GatewaySecureInbound(routes, trust, blacklist, learning, peers, LoadIdentity, helper, socketPath,
-        state.OpenJournal, transportTimeout, settings.MaximumConcurrentTunnels, directions.EnterIncoming);
+    var pending = new GatewayPendingHandshakes(settings.MaximumPendingHandshakes, settings.MaximumPendingHandshakesPerIp);
+    var tunnel = new GatewaySecureInbound(routes, trust, peerPolicy, learning, () => LoadIdentity(incomingKeys), helper, socketPath,
+        state.OpenJournal, transportTimeout, TimeSpan.FromSeconds(settings.PreAuthTimeoutSeconds),
+        settings.MaximumConcurrentTunnels, pending, directions.EnterIncoming);
     var outboundPath = OptionalAbsolutePath("BLOCKPOST_OUTBOUND_CONFIG");
-    var outbound = outboundPath is null ? null : new GatewayOutboundService(GatewayOutboundSettings.Load(outboundPath),
-        socketPath, LoadIdentity, learning, peers, blacklist, settings.MaximumConcurrentTunnels, transportTimeout, helper,
+    var outboundSettings = outboundPath is null ? null : GatewayOutboundSettings.Load(outboundPath);
+    if (outboundSettings?.ClientIdentity is { } outboundCertificate &&
+        (direct?.CertificateFile ?? windowsSettings?.CertificateFile) is { } inboundCertificate)
+    {
+        // Сравниваем сами открытые ключи, в том числе когда один ключ попал в два разных PEM-файла.
+        using var incomingCert = X509Certificate2.CreateFromPem(File.ReadAllText(inboundCertificate));
+        using var outgoingCert = X509Certificate2.CreateFromPem(File.ReadAllText(outboundCertificate.CertificateFile));
+        if (incomingCert.GetPublicKey().AsSpan().SequenceEqual(outgoingCert.GetPublicKey()))
+            throw new InvalidDataException("Входящий и исходящий внешние TLS-ключи должны быть раздельными.");
+    }
+    var outbound = outboundSettings is null ? null : new GatewayOutboundService(outboundSettings,
+        socketPath, () => LoadIdentity(outgoingKeys), learning, peerPolicy, settings.MaximumConcurrentTunnels, transportTimeout, helper,
         enterOutgoing: directions.EnterOutgoing);
 
     using var localHttp = new GatewayLocalHttp(socketPath);
@@ -162,7 +251,7 @@ try
     exchange.UseWebSockets();
     exchange.MapGet("/blockpost/v1/tunnel", (HttpContext context) =>
         tunnel.RunAsync(context, exchange.Lifetime.ApplicationStopping));
-    await using var control = directions.BuildHost(controlPath);
+    await using var control = directions.BuildHost(controlPath, peerPolicy);
     await exchange.StartAsync();
     await control.StartAsync();
     using var stopping = CancellationTokenSource.CreateLinkedTokenSource(exchange.Lifetime.ApplicationStopping);
@@ -194,6 +283,14 @@ try
         await Task.WhenAll(transports);
     }
     return 0;
+
+    async Task<(string Incoming, string Outgoing)> ReadAdvertisedIdentitiesAsync(CancellationToken token)
+    {
+        using var incoming = incomingKeys.Load();
+        using var outgoing = outgoingKeys.Load();
+        return (await GatewayPqChannel.ReadAdvertisedIdentityAsync(helper, incoming, token),
+            await GatewayPqChannel.ReadAdvertisedIdentityAsync(helper, outgoing, token));
+    }
 
 }
 catch (Exception error) when (error is not OutOfMemoryException)
@@ -228,7 +325,7 @@ static string RequiredSetting(string name) =>
 static string ReadPeerReport(string path)
 {
     using var file = File.OpenRead(path);
-    var buffer = new byte[GatewayPeerStore.MaximumReportBytes + 1];
+    var buffer = new byte[GatewayPeerReport.MaximumReportBytes + 1];
     int count = file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
     if (count == buffer.Length)
         throw new InvalidDataException("The fingerprint report is too large.");
@@ -239,13 +336,12 @@ static TimeSpan ParseDuration(string value)
 {
     if (value.Length < 2 || !long.TryParse(value.AsSpan(0, value.Length - 1), NumberStyles.None,
             CultureInfo.InvariantCulture, out long amount) || amount <= 0)
-        throw new FormatException("Specify a positive duration such as 30m, 2h or 3d.");
+        throw new FormatException("Specify a positive duration of up to one hour, for example 30m.");
     return value[^1] switch
     {
         's' => TimeSpan.FromSeconds(amount),
         'm' => TimeSpan.FromMinutes(amount),
         'h' => TimeSpan.FromHours(amount),
-        'd' => TimeSpan.FromDays(amount),
-        _ => throw new FormatException("Use a duration suffix of s, m, h or d.")
+        _ => throw new FormatException("Use a duration suffix of s, m or h.")
     };
 }

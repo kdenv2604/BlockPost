@@ -2,37 +2,38 @@
 
 Protection post-quantique
 
-[Toutes les langues](../../README.md)
+[Toutes les langues](../../README.md#languages)
 
-BlockPost relie des systèmes de confiance par des tunnels chiffrés. La passerelle utilise le même profil de tunnel TCP signé sur QUIC, WSS et TLS/TCP. Le proxy CONNECT local facultatif accepte uniquement les couples hôte-port configurés et tente les transports activés dans l’ordre **QUIC → WSS → TLS/TCP**. Chaque tunnel accepté aboutit au service TCP local autorisé. Les navigateurs qui prennent en charge ML-KEM-1024 et ML-DSA-87 dans TLS et font confiance au certificat reçoivent la page **BlockPost · 403 Forbidden** pour les requêtes sans mise à niveau WebSocket.
+BlockPost est une passerelle open source qui permet de placer rapidement des services TCP existants derrière des tunnels chiffrés entre systèmes de confiance. Le proxy CONNECT local facultatif accepte les couples hôte-port configurés. Les trois transports acheminent les données applicatives sous forme de flux TCP jusqu’au service autorisé. La passerelle essaie les transports activés dans l’ordre **QUIC → WSS → TLS/TCP** et ne passe au suivant qu’en cas d’indisponibilité. Un échec de la vérification TLS, de l’identité ou de la route met fin à la tentative.
 
-Le profil WSS 4.0.0 accepte uniquement `GET /blockpost/v1/tunnel` avec une mise à niveau WebSocket HTTP/1.1 et l’en-tête exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Les autres requêtes reçoivent la page 403 de la marque après la réussite de TLS.
+## Protocole 4.0.0
 
-## Installation
+Les connexions externe et interne utilisent TLS 1.3, `TLS_AES_256_GCM_SHA384`, le groupe hybride `SecP384r1MLKEM1024` (ML-KEM-1024 et ECDHE P-384 éphémère) et des certificats ML-DSA-87. Chaque négociation dérive de nouvelles clés de trafic. La reprise de session, les tickets et le 0-RTT sont désactivés. Le profil rejette RSA, P-256 et les versions antérieures du protocole.
 
-**BlockPost Gateway** inclut des modèles systemd pour Linux et nécessite ASP.NET Core Runtime 10 ainsi que SQLite 3.37 ou une version ultérieure avec prise en charge des mutex. [Versions de Gateway et sommes SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
+QUIC et TLS/TCP direct utilisent l’ALPN externe `blockpost-inner-stream/3`. WSS utilise l’ALPN `http/1.1` et accepte `GET /blockpost/v1/tunnel` avec une mise à niveau WebSocket HTTP/1.1 et l’en-tête exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Les autres requêtes reçoivent la page **BlockPost · 403 Forbidden** après la réussite de TLS. L’ALPN interne est `blockpost-inner/4` sur les trois transports.
 
-**3.4.0 Unified** reprend le profil de tunnel post-quantique de Gateway 1.4.0 et ajoute la rotation automatique des clés de passerelle. Les deux DLL managées des paquets sont obfusquées. Une archive distincte est disponible pour chacune des sept plateformes. [Télécharger 3.4.0 Unified](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/tag/v3.4.0-unified)
+L’identité `BPI4` associe une clé ML-DSA-87 vérifiée par TLS mutuel à une clé ECDSA P-384 distincte, qui signe une preuve liée à la session. Pour la rotation, les pairs peuvent épingler la racine SLH-DSA-SHAKE-256s `BPR1`. Une déclaration signée par cette racine rattache l’identité opérationnelle `BPI4` pour une durée limitée. L’empreinte `SHA384:` couvre l’intégralité de l’identité. Les bibliothèques tierces peuvent prendre en charge d’autres algorithmes. La passerelle impose ce profil lors de la négociation et de la vérification d’identité. [Protocole](../protocol.md)
 
-L’utilitaire natif prend en charge les trois transports et le canal interne sur Windows x64 et ARM64, Linux x64 et ARM64 et FreeBSD i386, x64 et ARM64. [Déploiement de Gateway](../DEPLOY.md)
+Les connexions entrantes et sortantes utilisent des identités et des racines distinctes. L’épinglage, la rotation et la révocation s’appliquent à l’identité de la direction choisie.
 
-Synchronisez les horloges des deux systèmes via NTP pour vérifier la validité des certificats.
+## Enregistrer les passerelles de confiance
 
-La passerelle chiffre les clés privées avec AES-256-GCM avant de les stocker dans SQLite. La clé de déchiffrement est conservée séparément et transmise au service par systemd sous forme de secret.
+Activez `allowLearning` sur la route sortante prévue. Le guide de déploiement décrit la fonction `gateway`.
 
-## Mode d’apprentissage des passerelles
+1. Sur les deux passerelles, ouvrez une fenêtre avec `gateway learning enable 2m --from <IP|CIDR>` en indiquant l’adresse ou le réseau attendu du pair.
+2. Effectuez une requête sur la route existante. La première requête enregistre un candidat, visible avec `gateway learning pending`. Fermez les deux fenêtres avec `gateway learning disable`.
+3. Échangez les rapports de `gateway learning fingerprints` par un canal de confiance. Vérifiez les empreintes SHA-384 complètes et les routes avec `gateway learning compare peer.json`.
+4. Sur chaque passerelle, validez l’empreinte vérifiée avec `gateway learning approve SHA384:...` et répétez la requête.
 
-Gateway 1.4.0 exige TLS 1.3 avec ML-KEM-1024 et ML-DSA-87 sur QUIC, WSS, TCP direct et dans le canal interne. Les passerelles s’authentifient mutuellement avec des certificats ML-DSA-87. L’empreinte SHA‑256 couvre toute l’identité `BPI3`, qui contient la clé publique au format DER SPKI. La reprise de session et le 0‑RTT sont désactivés. Pour migrer, renouvelez les certificats de transport, exécutez `init pq` et inscrivez de nouveau les passerelles.
+Pour passer à la version 4.0.0, mettez à jour les deux pairs, réémettez leurs certificats de transport, exécutez `gateway init pq` et enregistrez de nouveau les identités vérifiées. [Démarrage rapide](../DEPLOY.md#gateway-learning) · [Migration](../DEPLOY.md#gateway-migration)
 
-Les bibliothèques tierces peuvent prendre en charge des algorithmes asymétriques classiques. Le tunnel de BlockPost compilé utilise uniquement ML-KEM-1024 pour l’échange de clés et ML-DSA-87 pour les signatures.
+## Compiler et déployer
 
-Ouvrez une fenêtre sur les deux passerelles avec `gateway learning enable 2m` et utilisez une route déjà configurée. Fermez la fenêtre avec `gateway learning disable`. Échangez les résultats de `gateway learning fingerprints` par un canal de confiance et comparez-les avec `gateway learning compare peer.json`. Les deux extrémités doivent utiliser le nouveau protocole.
+La version 4.0.0 est en cours de validation avant publication. Des paquets individuels sont prévus pour Windows x64 et ARM64, Linux x64 et ARM64, FreeBSD i386, x64 et ARM64, et macOS x64 et ARM64. Chaque paquet est vérifié sur sa plateforme cible. La passerelle nécessite ASP.NET Core Runtime 10, SQLite 3.37 ou une version ultérieure avec prise en charge des mutex, ainsi que l’utilitaire natif adapté à l’architecture.
 
-[Quick start](../DEPLOY.md#gateway-learning) · [Protocol](../protocol.md)
+Compilez la passerelle avec le SDK .NET 10 et `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. L’utilitaire natif lie statiquement la version OpenSSL 4.1.1 fixée par le projet. La passerelle chiffre ses clés privées dans SQLite avec AES-256-GCM et conserve séparément la clé de déchiffrement. [Compiler l’utilitaire natif](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
-## Compiler à partir du code source
-
-Compilez Gateway avec le SDK .NET 10 et `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Utilisez Go 1.27.4 pour compiler l’utilitaire natif. [Déploiement](../DEPLOY.md)
+[Guide de déploiement](../DEPLOY.md) · [Configurer jusqu’à 64 tunnels simultanés](../DEPLOY.md#gateway-capacity)
 
 ## Licence
 

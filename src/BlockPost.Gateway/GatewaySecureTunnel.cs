@@ -13,42 +13,61 @@ using BlockPost.Security;
 internal static class GatewaySecureTunnel
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    private const byte OpenVersion = 2;
+    private const byte OpenRoute = 2;
+    private const byte LearnRoute = 3;
     private const int MaximumRouteBytes = 128;
 
-    internal static async Task RequestRouteAsync(Stream stream, string route, CancellationToken token)
+    internal static Task RequestRouteAsync(Stream stream, string route, CancellationToken token) =>
+        RequestAsync(stream, route, OpenRoute, token);
+
+    internal static Task RequestLearningAsync(Stream stream, string route, CancellationToken token) =>
+        RequestAsync(stream, route, LearnRoute, token);
+
+    private static async Task RequestAsync(Stream stream, string route, byte operation, CancellationToken token)
     {
         RequireRoute(route);
         byte[] name = Utf8.GetBytes(route);
         if (name.Length > MaximumRouteBytes)
             throw new InvalidDataException("Слишком длинное имя маршрута.");
         byte[] request = new byte[3 + name.Length];
-        request[0] = OpenVersion;
+        request[0] = operation;
         BinaryPrimitives.WriteUInt16BigEndian(request.AsSpan(1), (ushort)name.Length);
         name.CopyTo(request, 3);
         await stream.WriteAsync(request, token);
         byte[] response = new byte[1];
         await stream.ReadExactlyAsync(response, token);
-        if (response[0] != OpenVersion)
-            throw new InvalidDataException("Сосед не подтвердил открытие маршрута.");
+        if (response[0] != operation)
+            throw new InvalidDataException("Сосед не подтвердил операцию с маршрутом.");
     }
 
-    internal static async Task<string> ReadRouteAsync(Stream stream, CancellationToken token)
+    internal static async Task<(string Route, bool LearnOnly)> ReadRouteAsync(Stream stream, CancellationToken token)
     {
         byte[] header = new byte[3];
         await stream.ReadExactlyAsync(header, token);
         int length = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(1));
-        if (header[0] != OpenVersion || length is 0 or > MaximumRouteBytes)
-            throw new InvalidDataException("Недопустимый запрос открытия маршрута.");
+        if (header[0] is not (OpenRoute or LearnRoute) || length is 0 or > MaximumRouteBytes)
+            throw new InvalidDataException("Недопустимый запрос к маршруту.");
         byte[] name = new byte[length];
         await stream.ReadExactlyAsync(name, token);
         string route = Utf8.GetString(name);
         RequireRoute(route);
-        return route;
+        return (route, header[0] == LearnRoute);
     }
 
     internal static ValueTask ConfirmRouteAsync(Stream stream, CancellationToken token) =>
-        stream.WriteAsync(new byte[] { OpenVersion }, token);
+        stream.WriteAsync(new byte[] { OpenRoute }, token);
+
+    internal static ValueTask ConfirmLearningAsync(Stream stream, CancellationToken token) =>
+        stream.WriteAsync(new byte[] { LearnRoute }, token);
+
+    internal static async Task FinishLearningAsync(GatewayPqChannel channel, TimeSpan timeout, CancellationToken token)
+    {
+        // Знакомство завершается здесь. Его ответ подтверждает только запись кандидата.
+        await channel.ShutdownWriteAsync().AsTask().WaitAsync(token);
+        if (await channel.Stream.ReadAsync(new byte[1], token) != 0)
+            throw new InvalidDataException("После знакомства шлюз передал данные без допуска к маршруту.");
+        await channel.CompleteAsync(timeout, token);
+    }
 
     internal static void RequireRoute(string route)
     {
@@ -103,12 +122,14 @@ internal static class GatewaySecureTunnel
 }
 
 internal sealed class GatewaySecureInbound(
-    TcpRouteTable routes, GatewayTrustRegistry trust, BlacklistStore blacklist, LearningStore learning,
-    GatewayPeerStore peers, Func<GatewayPqIdentity> loadIdentity, string helper, string exchangeSocket,
-    Func<DailyConnectionJournal> openJournal, TimeSpan timeout,
-    int maximumConcurrentTunnels, Func<CancellationToken, CancellationTokenSource?> enterIncoming)
+    TcpRouteTable routes, GatewayTrustRegistry trust, GatewayPeerPolicy policy, GatewayLearningStore learning,
+    Func<GatewayPqIdentity> loadIdentity, string helper, string exchangeSocket,
+    Func<DailyConnectionJournal> openJournal, TimeSpan timeout, TimeSpan preAuthTimeout,
+    int maximumConcurrentTunnels, GatewayPendingHandshakes pending,
+    Func<CancellationToken, CancellationTokenSource?> enterIncoming)
 {
     private const string WssSubProtocol = "blockpost-inner-stream-v3";
+    private const string ProtectionProfile = "blockpost-pq-tls13-v4";
     private readonly SemaphoreSlim _connections = new(maximumConcurrentTunnels, maximumConcurrentTunnels);
 
     public async Task RunAsync(HttpContext context, CancellationToken stopping)
@@ -119,117 +140,124 @@ internal sealed class GatewaySecureInbound(
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
-        if (!_connections.Wait(0))
+        var source = ConnectionSource.ObserveTrustedUnixProxy(context);
+        using var preAuth = pending.TryEnter(source.ForwardedIp ?? source.DirectIp);
+        if (preAuth is null)
         {
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             return;
         }
-        try
+        context.RequestAborted.ThrowIfCancellationRequested();
+        using var admission = enterIncoming(stopping);
+        if (admission is null)
         {
-            context.RequestAborted.ThrowIfCancellationRequested();
-            using var admission = enterIncoming(stopping);
-            if (admission is null)
-            {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                return;
-            }
-            using var wire = await context.WebSockets.AcceptWebSocketAsync(WssSubProtocol);
-            // После Upgrade удалённый FIN может отменить HTTP-запрос раньше, чем
-            // придут уже прочитанные WebSocket-кадры. Завершение проверяет TLS внутри туннеля,
-            // а отзывать допуск и останавливать сеанс по-прежнему может служба.
-            await RunAcceptedAsync(wire, ConnectionSource.ObserveTrustedUnixProxy(context), admission.Token);
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
         }
-        finally { _connections.Release(); }
+        using var wire = await context.WebSockets.AcceptWebSocketAsync(WssSubProtocol);
+        // После Upgrade удалённый FIN может отменить HTTP-запрос раньше, чем
+        // придут уже прочитанные WebSocket-кадры. Завершение проверяет TLS внутри туннеля,
+        // а отзывать допуск и останавливать сеанс по-прежнему может служба.
+        await RunAcceptedAsync(wire, source, preAuth, admission.Token);
     }
 
     public async Task RunDirectAsync(WebSocket wire, IPAddress? remoteIp, CancellationToken stopping)
     {
-        if (!_connections.Wait(0))
+        using var preAuth = pending.TryEnter(remoteIp);
+        if (preAuth is null)
         {
             wire.Abort();
             return;
         }
-        try
-        {
-            using var admission = enterIncoming(stopping);
-            if (admission is null)
-                wire.Abort();
-            else
-                await RunAcceptedAsync(wire, new ConnectionSource(remoteIp, null), admission.Token);
-        }
-        finally { _connections.Release(); }
+        using var admission = enterIncoming(stopping);
+        if (admission is null)
+            wire.Abort();
+        else
+            await RunAcceptedAsync(wire, new ConnectionSource(remoteIp, null), preAuth, admission.Token);
     }
 
-    private async Task RunAcceptedAsync(WebSocket wire, ConnectionSource source, CancellationToken stopping)
+    private async Task RunAcceptedAsync(WebSocket wire, ConnectionSource source, IDisposable preAuth, CancellationToken stopping)
     {
         var occurred = DateTimeOffset.UtcNow;
         DailyConnectionJournal? journal = null;
         VerifiedConnectionPeer? peer = null;
         bool allowed = false;
+        bool learningFinished = false;
+        bool activeSlot = false;
         ConnectionRejectionReason reason = ConnectionRejectionReason.Unavailable;
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-            deadline.CancelAfter(timeout);
+            deadline.CancelAfter(preAuthTimeout);
             using var identity = loadIdentity();
+            var window = learning.ReadStatus();
             journal = openJournal();
             reason = ConnectionRejectionReason.InvalidSignature;
             await using var secure = await GatewayPqChannel.AuthenticateAsync(wire, helper, exchangeSocket,
                 identity, expectedIdentity: null, server: true, deadline.Token);
             identity.Dispose();
             byte[] publicKey = Convert.FromBase64String(secure.PeerIdentity);
-            string fingerprint = "SHA256:" + Convert.ToHexString(SHA256.HashData(publicKey));
-            var trusted = trust.Find(CompactJose.GetKeyId(publicKey));
+            string fingerprint = GatewayPeerIdentity.GetFingerprint(GatewayPeerIdentity.ParseReference(secure.PreferredPeerIdentity));
+            var trusted = (secure.PeerRoot is { } root
+                ? trust.Find(CompactJose.GetKeyId(GatewayPeerIdentity.ParseReference(root.Identity))) : null)
+                ?? trust.Find(CompactJose.GetKeyId(publicKey));
             peer = new VerifiedConnectionPeer(fingerprint, ConnectionPeerRole.Gateway, trusted?.Name);
             reason = ConnectionRejectionReason.Blocklisted;
-            if (blacklist.Contains(fingerprint))
+            using var peerLease = policy.Acquire(secure.PeerIdentity, secure.PeerRoot, stopping);
+            if (peerLease is null)
                 return;
+            using var revoked = peerLease.Token.Register(deadline.Cancel);
 
             reason = ConnectionRejectionReason.InvalidRoute;
-            string requested = await GatewaySecureTunnel.ReadRouteAsync(secure.Stream, deadline.Token);
+            var (requested, learnOnly) = await GatewaySecureTunnel.ReadRouteAsync(secure.Stream, deadline.Token);
+            preAuth.Dispose();
             if (!routes.TryResolve(requested, out var route))
                 return;
 
             var remoteIp = source.ForwardedIp ?? source.DirectIp;
             string? observedIp = remoteIp is null ? null :
                 (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp).ToString();
-            string? pinned = observedIp is null ? null : peers.Find("incoming", observedIp, requested);
+            string? pinned = observedIp is null ? null : learning.FindApproved("incoming", observedIp, requested);
             // Смена ключа по уже известному адресу требует отдельного решения оператора.
-            reason = ConnectionRejectionReason.InvalidSignature;
-            if (pinned is not null && pinned != secure.PeerIdentity)
-                return;
             reason = ConnectionRejectionReason.AccessDenied;
+            if (pinned is not null && !secure.MatchesIdentity(pinned))
+                return;
             if (trusted is not null && (trusted.Role != PeerRoleNames.Gateway ||
                 trusted.TcpRoutes?.Contains(requested, StringComparer.Ordinal) != true))
                 return;
-            LearningStatus? window = null;
+
+            if (learnOnly)
+            {
+                reason = ConnectionRejectionReason.UnknownPeer;
+                if (observedIp is null || window is null ||
+                    learning.TryStage(window.Epoch, "incoming", observedIp, requested,
+                        secure.PreferredPeerIdentity, remoteIp) != GatewayLearningAdmission.Pending)
+                    return;
+                reason = ConnectionRejectionReason.PendingApproval;
+                await GatewaySecureTunnel.ConfirmLearningAsync(secure.Stream, deadline.Token);
+                await GatewaySecureTunnel.FinishLearningAsync(secure, timeout, deadline.Token);
+                learningFinished = true;
+                return;
+            }
+
             if (trusted is null && pinned is null)
             {
                 reason = ConnectionRejectionReason.UnknownPeer;
-                window = learning.ReadStatus();
-                if (!window.IsActive || observedIp is null)
-                    return;
+                return;
             }
 
             reason = ConnectionRejectionReason.Unavailable;
+            activeSlot = _connections.Wait(0);
+            if (!activeSlot)
+                return;
+            deadline.CancelAfter(timeout);
             using var backend = new TcpClient();
             await backend.ConnectAsync(route.UpstreamHost, route.UpstreamPort, deadline.Token);
-            if (window is not null)
-            {
-                // Разрешается только локально опубликованный маршрут. Когда окно меняется,
-                // текущий запрос не должен оставить новый допуск после его закрытия.
-                if (learning.ReadStatus() != window || blacklist.Contains(fingerprint))
-                {
-                    reason = ConnectionRejectionReason.AccessDenied;
-                    return;
-                }
-                peers.Remember("incoming", observedIp!, requested, secure.PeerIdentity);
-            }
-            journal.Append(occurred, source, ConnectionOutcome.Allowed, null, peer, "blockpost-pq-tls13-v3");
+            journal.Append(occurred, source, ConnectionOutcome.Allowed, null, peer, ProtectionProfile);
             allowed = true;
             await GatewaySecureTunnel.ConfirmRouteAsync(secure.Stream, deadline.Token);
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
-            await GatewaySecureTunnel.RelayAsync(secure, backend, timeout, stopping);
+            await GatewaySecureTunnel.RelayAsync(secure, backend, timeout, peerLease.Token);
         }
         catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error))
         {
@@ -237,14 +265,17 @@ internal sealed class GatewaySecureInbound(
         }
         finally
         {
+            if (activeSlot)
+                _connections.Release();
             if (!allowed)
             {
-                wire.Abort();
+                if (!learningFinished)
+                    wire.Abort();
                 try
                 {
                     journal?.Append(occurred, source, reason == ConnectionRejectionReason.Blocklisted
                         ? ConnectionOutcome.Blocked : ConnectionOutcome.Rejected, reason, peer,
-                        peer is null ? null : "blockpost-pq-tls13-v3");
+                        peer is null ? null : ProtectionProfile);
                 }
                 catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error)) { }
             }

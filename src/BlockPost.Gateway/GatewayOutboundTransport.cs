@@ -1,14 +1,16 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.WebSockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 
 internal static class GatewayOutboundTransport
 {
     private const string WssSubProtocol = "blockpost-inner-stream-v3";
     public static async Task<OutboundCarrier> ConnectAsync(Uri? quic, Uri? wss, Uri? tcp, string? quicHelper,
-        TimeSpan perTransportTimeout, CancellationToken stopping)
+        TimeSpan perTransportTimeout, CancellationToken stopping, GatewayCarrierClientIdentity? clientIdentity = null)
     {
         RequireEndpoint(quic, "quic", "");
         RequireEndpoint(wss, "wss", "/blockpost/v1/tunnel");
@@ -31,7 +33,7 @@ internal static class GatewayOutboundTransport
             timeout.CancelAfter(perTransportTimeout);
             try
             {
-                var connection = await ConnectOneAsync(endpoint, quicHelper, timeout.Token);
+                var connection = await ConnectOneAsync(endpoint, quicHelper, clientIdentity, timeout.Token);
                 if (!timeout.IsCancellationRequested)
                     return connection;
                 connection.Dispose();
@@ -52,7 +54,8 @@ internal static class GatewayOutboundTransport
         throw new IOException("No configured outbound transport is reachable.", lastFailure);
     }
 
-    private static async Task<OutboundCarrier> ConnectOneAsync(Uri endpoint, string? quicHelper, CancellationToken token)
+    private static async Task<OutboundCarrier> ConnectOneAsync(Uri endpoint, string? quicHelper,
+        GatewayCarrierClientIdentity? clientIdentity, CancellationToken token)
     {
         string command = endpoint.Scheme switch
         {
@@ -61,7 +64,7 @@ internal static class GatewayOutboundTransport
             "tls" => "dial-tcp",
             _ => throw new InvalidOperationException("Unknown outbound transport.")
         };
-        var stream = await OpenCarrierAsync(endpoint, quicHelper, command, token);
+        var stream = await OpenCarrierAsync(endpoint, quicHelper, command, clientIdentity, token);
         try
         {
             var socket = endpoint.Scheme == "wss"
@@ -77,7 +80,7 @@ internal static class GatewayOutboundTransport
     }
 
     private static async Task<QuicPipeStream> OpenCarrierAsync(Uri endpoint, string? helper, string command,
-        CancellationToken token)
+        GatewayCarrierClientIdentity? clientIdentity, CancellationToken token)
     {
         if (helper is null)
             throw new TransportUnavailableException("No transport helper is installed.");
@@ -93,6 +96,8 @@ internal static class GatewayOutboundTransport
         start.ArgumentList.Add(command);
         start.ArgumentList.Add(Authority(endpoint));
         start.ArgumentList.Add(endpoint.IdnHost);
+        if (clientIdentity is not null)
+            start.ArgumentList.Add(clientIdentity.CertificateFile);
         Process process;
         try
         {
@@ -107,6 +112,21 @@ internal static class GatewayOutboundTransport
         try
         {
             stream = new QuicPipeStream(process);
+            if (clientIdentity is not null)
+            {
+                // Сначала передаём закрытый ключ по stdin. Тот же pipe после кадра
+                // переносит только данные внешнего зашифрованного соединения.
+                byte[] key = await GatewayDirectService.ReadProtectedKeyAsync(clientIdentity.PrivateKeyFile, token);
+                try
+                {
+                    var length = new byte[sizeof(uint)];
+                    BinaryPrimitives.WriteUInt32BigEndian(length, (uint)key.Length);
+                    await stream.WriteAsync(length, token);
+                    await stream.WriteAsync(key, token);
+                    await stream.FlushAsync(token);
+                }
+                finally { CryptographicOperations.ZeroMemory(key); }
+            }
             var status = new byte[1];
             // Anonymous subprocess pipes may leave an OS read pending when cancellation is requested.
             // Waiting with the token lets cleanup kill the helper and close both pipes on timeout.

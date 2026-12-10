@@ -10,6 +10,9 @@ using HelperStream = GatewayOutboundTransport.QuicPipeStream;
 
 internal sealed class GatewayPqChannel : IAsyncDisposable
 {
+    private const int RootIdentitySize = GatewayRotationProof.RootIdentitySize;
+    private const int RootClaimsSize = RootIdentitySize + 2 * sizeof(ulong);
+    private const int RootProofSize = GatewayRotationProof.Size;
     private readonly HelperStream _helper;
     private readonly CancellationTokenSource _lifetime;
     private readonly NetworkStream _bridge;
@@ -19,7 +22,8 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
     private readonly WebSocket _carrier;
 
     private GatewayPqChannel(HelperStream helper, CancellationTokenSource lifetime,
-        NetworkStream bridge, Task tunnel, Task ciphertextToCarrier, string socketPath, WebSocket carrier, byte[] identity)
+        NetworkStream bridge, Task tunnel, Task ciphertextToCarrier, string socketPath, WebSocket carrier, byte[] identity,
+        GatewayRootClaims? root)
     {
         _helper = helper;
         _lifetime = lifetime;
@@ -29,10 +33,14 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
         _socketPath = socketPath;
         _carrier = carrier;
         PeerIdentity = Convert.ToBase64String(identity);
+        PeerRoot = root;
     }
 
     public Stream Stream => _helper;
     public string PeerIdentity { get; }
+    public GatewayRootClaims? PeerRoot { get; }
+    public string PreferredPeerIdentity => PeerRoot?.Identity ?? PeerIdentity;
+    public bool MatchesIdentity(string expected) => expected == PeerIdentity || expected == PeerRoot?.Identity;
     public ValueTask ShutdownWriteAsync() => _helper.CloseWriteAsync();
     public void Abort()
     {
@@ -61,7 +69,10 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
             Architecture.Arm64 => "arm64",
             _ => throw new PlatformNotSupportedException("Нет помощника Gateway для архитектуры процесса.")
         };
-        string platform = OperatingSystem.IsFreeBSD() ? "freebsd" : "linux";
+        string platform = OperatingSystem.IsFreeBSD() ? "freebsd" :
+            OperatingSystem.IsMacOS() ? "macos" :
+            OperatingSystem.IsLinux() ? "linux" :
+            throw new PlatformNotSupportedException("Нет помощника Gateway для этой ОС.");
         return Path.Combine(AppContext.BaseDirectory, "quic", platform + "-" + architecture, "BlockPost.Quic");
     }
 
@@ -93,6 +104,49 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
         return Convert.ToBase64String(key);
     }
 
+    public static Task<string> ReadAdvertisedIdentityAsync(string helper, GatewayPqIdentity identity,
+        CancellationToken token) => identity.RootProof.IsEmpty ? ReadPublicIdentityAsync(helper, identity, token) :
+        Task.FromResult(Convert.ToBase64String(identity.RootProof.Span[..RootIdentitySize]));
+
+    public static async Task<byte[]> GenerateRootAsync(string helper, CancellationToken token)
+    {
+        using var wire = StartHelper(helper, "root-generate");
+        await wire.CloseWriteAsync();
+        byte[] key = await ReadFrameAsync(wire, GatewayPqIdentity.MaximumKeySize, token);
+        try
+        {
+            await wire.WaitForSuccessfulExitAsync(token);
+            return key;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(key);
+            throw;
+        }
+    }
+
+    public static async Task<byte[]> SignRootAsync(string helper, GatewayRotationRoot root,
+        ReadOnlyMemory<byte> operationalIdentity, ulong serial, long notAfter, CancellationToken token)
+    {
+        GatewayPeerIdentity.Validate(operationalIdentity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(notAfter);
+        using var wire = StartHelper(helper, "root-sign");
+        await WriteLengthAsync(wire, root.DerLength, token);
+        await root.WriteToAsync(wire, token);
+        await WriteLengthAsync(wire, operationalIdentity.Length, token);
+        await wire.WriteAsync(operationalIdentity, token);
+        var claims = new byte[2 * sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64BigEndian(claims, serial);
+        BinaryPrimitives.WriteUInt64BigEndian(claims.AsSpan(sizeof(ulong)), (ulong)notAfter);
+        await wire.WriteAsync(claims, token);
+        await wire.CloseWriteAsync();
+        byte[] proof = await ReadFrameAsync(wire, RootProofSize, token);
+        if (proof.Length != RootProofSize)
+            throw new AuthenticationException("Помощник вернул неполную привязку корневого ключа.");
+        await wire.WaitForSuccessfulExitAsync(token);
+        return proof;
+    }
+
     public static async Task<GatewayPqChannel> AuthenticateAsync(WebSocket carrier, string helper,
         string exchangeSocket, GatewayPqIdentity identity, string? expectedIdentity, bool server,
         CancellationToken token)
@@ -111,6 +165,8 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
                 listener.Listen(1);
                 process = StartHelper(helper, "auth-inner", server ? "server" : "client", path);
                 await identity.WriteToAsync(process, token);
+                await WriteLengthAsync(process, identity.RootProof.Length, token);
+                await process.WriteAsync(identity.RootProof, token);
                 // Сокет доступен только учётной записи службы. Через него идёт шифротекст.
                 bridgeSocket = await listener.AcceptAsync(token);
                 bridge = new NetworkStream(bridgeSocket, ownsSocket: true);
@@ -120,10 +176,11 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
             Task ciphertextToCarrier = bridge.CopyToAsync(cipher, lifetime.Token);
             transport = RelayCiphertextAsync(cipher, bridge, bridgeSocket, ciphertextToCarrier, lifetime);
             byte[] peer = await ReadPeerIdentityAsync(process, token);
-            if (expectedIdentity is not null &&
-                !string.Equals(expectedIdentity, Convert.ToBase64String(peer), StringComparison.Ordinal))
+            GatewayRootClaims? root = await ReadRootClaimsAsync(process, token);
+            if (expectedIdentity is not null && expectedIdentity != Convert.ToBase64String(peer) &&
+                expectedIdentity != root?.Identity)
                 throw new AuthenticationException("Ключ шлюза не совпал с закреплённым.");
-            return new GatewayPqChannel(process, lifetime, bridge, transport, ciphertextToCarrier, path, carrier, peer);
+            return new GatewayPqChannel(process, lifetime, bridge, transport, ciphertextToCarrier, path, carrier, peer, root);
         }
         catch
         {
@@ -184,6 +241,31 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
         return identity;
     }
 
+    private static async Task<GatewayRootClaims?> ReadRootClaimsAsync(Stream wire, CancellationToken token)
+    {
+        var header = new byte[2];
+        await wire.ReadExactlyAsync(header, token).AsTask().WaitAsync(token);
+        int size = BinaryPrimitives.ReadUInt16BigEndian(header);
+        if (size == 0)
+            return null;
+        if (size != RootClaimsSize)
+            throw new AuthenticationException("Помощник вернул недопустимый размер удостоверения корня.");
+        var claims = new byte[size];
+        await wire.ReadExactlyAsync(claims, token).AsTask().WaitAsync(token);
+        if (!claims.AsSpan().StartsWith("BPR1"u8))
+            throw new AuthenticationException("Помощник вернул недопустимое удостоверение корня.");
+        ulong serial = BinaryPrimitives.ReadUInt64BigEndian(claims.AsSpan(RootIdentitySize));
+        long notAfter = BinaryPrimitives.ReadInt64BigEndian(claims.AsSpan(RootIdentitySize + sizeof(ulong)));
+        return new GatewayRootClaims(Convert.ToBase64String(claims, 0, RootIdentitySize), serial, notAfter);
+    }
+
+    private static ValueTask WriteLengthAsync(Stream wire, int length, CancellationToken token)
+    {
+        var header = new byte[2];
+        BinaryPrimitives.WriteUInt16BigEndian(header, checked((ushort)length));
+        return wire.WriteAsync(header, token);
+    }
+
     private static async Task<byte[]> ReadFrameAsync(Stream wire, int maximumSize, CancellationToken token)
     {
         var header = new byte[3];
@@ -233,3 +315,5 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
         }
     }
 }
+
+internal sealed record GatewayRootClaims(string Identity, ulong Serial, long NotAfterUnixSeconds);

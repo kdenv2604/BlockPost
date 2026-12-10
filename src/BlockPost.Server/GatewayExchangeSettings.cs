@@ -21,7 +21,10 @@ internal sealed record GatewayExchangeSettings(
     int MaximumTunnelHandshakeBytes,
     GatewayPullSettings? Pull = null,
     GatewayWanSettings? Wan = null,
-    int? TunnelHttpPort = null)
+    int? TunnelHttpPort = null,
+    int PreAuthTimeoutSeconds = 5,
+    int MaximumPendingHandshakes = 16,
+    int MaximumPendingHandshakesPerIp = 2)
 {
     public static GatewayExchangeSettings Load(string path)
     {
@@ -53,6 +56,10 @@ internal sealed record GatewayExchangeSettings(
             settings.UpstreamTimeoutSeconds is < 1 or > 3600 || settings.HttpRoutes is null ||
             settings.TcpRoutes is null || settings.HttpRoutes.Length + settings.TcpRoutes.Length == 0 ||
             settings.MaximumConcurrentTunnels is < 1 or > 1024 ||
+            settings.PreAuthTimeoutSeconds is < 1 or > 30 ||
+            settings.MaximumPendingHandshakes is < 1 or > 1024 ||
+            settings.MaximumPendingHandshakesPerIp < 1 ||
+            settings.MaximumPendingHandshakesPerIp > settings.MaximumPendingHandshakes ||
             settings.MaximumTunnelHandshakeBytes is < 2048 or > 65536 ||
             settings.Pull is { } pull && (settings.MaximumEnvelopeBytes < PullBodyLimits.RequiredEnvelopeBytes ||
                 pull.MaximumSpoolBytes is <= 0 ||

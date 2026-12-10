@@ -1,5 +1,5 @@
 [Unit]
-Description=Initialize BlockPost Gateway Post-Quantum state
+Description=Initialize BlockPost Quantum-Safe Gateway state
 Before=blockpost-gateway.service
 
 [Service]
@@ -26,5 +26,15 @@ ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 RestrictSUIDSGID=yes
 LockPersonality=yes

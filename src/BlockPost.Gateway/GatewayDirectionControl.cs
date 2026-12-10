@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 internal sealed class GatewayDirectionControl : IDisposable
 {
     private const string ControlPath = "/control/v1/directions";
+    private const string PeerControlPath = "/control/v1/peers/";
     private const int MaximumStateBytes = 1024;
     private const UnixFileMode OwnerOnlyDirectory =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
@@ -24,6 +25,7 @@ internal sealed class GatewayDirectionControl : IDisposable
 
     private sealed record DirectionState(bool Incoming, bool Outgoing);
     private sealed record DirectionCommand(bool? Enabled);
+    private sealed record MinimumSerialCommand(ulong Serial);
 
     public GatewayDirectionControl(string stateDirectory)
     {
@@ -53,7 +55,7 @@ internal sealed class GatewayDirectionControl : IDisposable
         return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(mainSocket))!, "direction-control", "gateway.sock");
     }
 
-    public WebApplication BuildHost(string path)
+    public WebApplication BuildHost(string path, GatewayPeerPolicy peers)
     {
         if (!Path.IsPathFullyQualified(path) || Path.EndsInDirectorySeparator(path))
             throw new ArgumentException("The Gateway direction control socket path must be absolute.", nameof(path));
@@ -84,7 +86,22 @@ internal sealed class GatewayDirectionControl : IDisposable
             context.Response.Headers.CacheControl = "no-store";
             return Results.Json(await SetAsync(direction == "incoming", enabled));
         });
+        app.MapPut(PeerControlPath + "{fingerprint}/revoke", async (string fingerprint) =>
+            Results.Json(new { Closed = await peers.RevokeAndCancelAsync(fingerprint) }));
+        app.MapPut(PeerControlPath + "{fingerprint}/min-serial", async (string fingerprint, MinimumSerialCommand change) =>
+            Results.Json(new { Closed = await peers.RaiseMinimumSerialAndCancelAsync(fingerprint, change.Serial) }));
         return app;
+    }
+
+    public static async Task<string> RequestPeerActionAsync(string path, string fingerprint, ulong? serial)
+    {
+        string peerPath = PeerControlPath + Uri.EscapeDataString(fingerprint);
+        using var client = GatewayControlHost.CreateClient(path);
+        using var response = serial is { } minimum
+            ? await client.PutAsJsonAsync(peerPath + "/min-serial", new MinimumSerialCommand(minimum))
+            : await client.PutAsync(peerPath + "/revoke", null);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync();
     }
 
     public static async Task<string> RequestAsync(string path, string direction, string? action)

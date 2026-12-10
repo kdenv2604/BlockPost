@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -42,17 +43,50 @@ def close_child(child):
         pipe.close()
 
 
-def exchange(executable, path, listener):
+def framed_result(executable, command, payload=b""):
+    result = subprocess.run([executable, command], input=payload, capture_output=True, timeout=TIMEOUT)
+    if result.returncode or len(result.stdout) < 3 or result.stdout[0] != 0:
+        raise AssertionError(f"{command} did not return a ready frame")
+    length = int.from_bytes(result.stdout[1:3], "big")
+    if length != len(result.stdout) - 3 or not length:
+        raise AssertionError(f"{command} returned an invalid frame length")
+    return result.stdout[3:]
+
+
+def inner_command(executable, role, path, dual):
+    return [executable, "auth-inner", role, path] if dual else [executable, role, path]
+
+
+def exchange(executable, path, listener, dual, roots=None, serial=0):
     children = []
+    public = []
+    claims = []
     with ThreadPoolExecutor(max_workers=4) as workers:
         try:
-            for role in ("client", "server"):
+            for index, role in enumerate(("client", "server")):
+                identity = framed_result(executable, "identity-generate") if dual else identity_frame()
+                proof = b""
+                if dual:
+                    advertised = framed_result(executable, "identity-public", identity)
+                    if len(advertised) != 2742 or not advertised.startswith(b"BPI4"):
+                        raise AssertionError("identity-public did not return BPI4")
+                    public.append(advertised)
+                    if roots is not None:
+                        root = roots[index]
+                        validity = serial.to_bytes(8, "big") + (int(time.time()) + 600).to_bytes(8, "big")
+                        proof = framed_result(executable, "root-sign", len(root).to_bytes(2, "big") + root
+                                              + len(advertised).to_bytes(2, "big") + advertised + validity)
+                        if len(proof) != 32670 or proof[:4] != b"BPR1" or proof[68:72] != b"BPB1":
+                            raise AssertionError("root-sign did not return a complete claim")
+                        claims.append(proof[:68] + validity)
+                    else:
+                        claims.append(b"")
                 child = subprocess.Popen(
-                    [executable, role, path], stdin=subprocess.PIPE,
+                    inner_command(executable, role, path, dual), stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
                 children.append(child)
-                child.stdin.write(identity_frame())
+                child.stdin.write(identity + (len(proof).to_bytes(2, "big") + proof if dual else b""))
                 child.stdin.flush()
             client, server = children
             with listener.accept()[0] as first, listener.accept()[0] as second:
@@ -62,9 +96,20 @@ def exchange(executable, path, listener):
                     workers.submit(forward_ciphertext, first, second),
                     workers.submit(forward_ciphertext, second, first),
                 ]
-                for child in children:
+                for index, child in enumerate(children):
                     if workers.submit(child.stdout.read, 1).result(TIMEOUT) != b"\x00":
                         raise AssertionError("inner mTLS did not complete")
+                    if dual:
+                        size = int.from_bytes(workers.submit(child.stdout.read, 2).result(TIMEOUT), "big")
+                        if size != len(public[1 - index]):
+                            raise AssertionError("unexpected peer identity length")
+                        if workers.submit(child.stdout.read, size).result(TIMEOUT) != public[1 - index]:
+                            raise AssertionError("verified peer identity differs from BPI4")
+                        peer_claims = claims[1 - index]
+                        if workers.submit(child.stdout.read, 2).result(TIMEOUT) != len(peer_claims).to_bytes(2, "big"):
+                            raise AssertionError("helper returned unexpected root binding claims")
+                        if peer_claims and workers.submit(child.stdout.read, len(peer_claims)).result(TIMEOUT) != peer_claims:
+                            raise AssertionError("helper returned unexpected root or generation")
 
                 request = b"request\x00\r\n" * 64
                 reply = b"response after authenticated EOF\x00" * 64
@@ -87,27 +132,39 @@ def exchange(executable, path, listener):
                     raise AssertionError("inner helper returned failure")
                 for forwarded in relay:
                     forwarded.result(TIMEOUT)
+                return [(claim[:68], identity) for claim, identity in zip(claims, public)]
         finally:
             for child in children:
                 close_child(child)
 
 
-def run(executable):
+def run(executable, mode="fixture"):
+    if mode not in ("fixture", "dual"):
+        raise ValueError(f"Unknown identity test mode: {mode}")
+    dual = mode == "dual"
     with tempfile.TemporaryDirectory(prefix="bp-inner-") as directory, unix_listener() as listener:
         path = str(Path(directory) / "bridge.sock")
         listener.bind(path)
         listener.listen(2)
         listener.settimeout(TIMEOUT)
         malformed = subprocess.run(
-            [executable, "server", path], input=b"\x00\x01\x00",
+            inner_command(executable, "server", path, dual), input=b"\x00\x01\x00",
             capture_output=True, timeout=TIMEOUT,
         )
         if malformed.returncode == 0 or malformed.stdout != b"\x02":
             raise AssertionError("malformed identity reached inner TLS")
         print("PASS inner command rejects malformed stdin identity", flush=True)
-        exchange(executable, path, listener)
+        exchange(executable, path, listener, dual)
         print("PASS inner mTLS over AF_UNIX and authenticated EOF in both roles", flush=True)
+        if dual:
+            roots = [framed_result(executable, "root-generate") for _ in range(2)]
+            old = exchange(executable, path, listener, dual, roots, serial=1)
+            fresh = exchange(executable, path, listener, dual, roots, serial=2)
+            if any(old_root != new_root or old_pair == new_pair
+                   for (old_root, old_pair), (new_root, new_pair) in zip(old, fresh)):
+                raise AssertionError("rotation did not preserve the root while replacing the working pair")
+            print("PASS inner TLS verifies both working generations under the same SLH-DSA roots", flush=True)
 
 
 if __name__ == "__main__":
-    run(sys.argv[1])
+    run(*sys.argv[1:])

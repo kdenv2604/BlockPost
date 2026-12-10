@@ -15,5 +15,8 @@
     { "name": "local-service", "upstreamHost": "127.0.0.1", "upstreamPort": 8443 }
   ],
   "maximumConcurrentTunnels": 4,
+  "preAuthTimeoutSeconds": 5,
+  "maximumPendingHandshakes": 16,
+  "maximumPendingHandshakesPerIp": 2,
   "maximumTunnelHandshakeBytes": 4096
 }

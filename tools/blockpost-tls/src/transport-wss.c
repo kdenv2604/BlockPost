@@ -143,6 +143,7 @@ struct wss_peer {
     bp_socket incoming;
     const char *bridge_path;
     char remote_address[65];
+    int require_client_certificate;
 };
 
 #ifdef _WIN32
@@ -162,7 +163,7 @@ static void *serve_wss_peer(void *argument)
     if (ssl == NULL)
         goto finished;
     SSL_set_accept_state(ssl);
-    bp_tls_stream_init(&stream, ssl, BP_TLS_WSS, 0);
+    bp_tls_stream_init(&stream, ssl, BP_TLS_WSS, peer->require_client_certificate);
     attached = bp_tls_relay_attach(&relay, &stream, peer->incoming, &native_error) == BP_NET_OK;
     if (!attached || bp_tls_relay_handshake(&relay,
             bp_net_deadline_after(BP_WSS_HANDSHAKE_MS), &native_error) != BP_NET_OK)
@@ -233,16 +234,16 @@ static int start_wss_peer(struct wss_peer *peer)
 #endif
 }
 
-int bp_dial_wss(const char *address, const char *name)
+int bp_dial_wss(const char *address, const char *name, const char *client_certificate)
 {
-    return bp_dial_carrier_stream(address, name, BP_TLS_WSS);
+    return bp_dial_carrier_stream(address, name, BP_TLS_WSS, client_certificate);
 }
 
 int bp_serve_wss(const char *address, const char *bridge_path, const char *certificate_file)
 {
-    SSL_CTX *context = bp_tls_ctx_new(BP_TLS_SERVER, BP_TLS_WSS, 0);
+    int require_client_certificate = 0;
+    SSL_CTX *context = bp_carrier_server_ctx_new(BP_TLS_WSS, &require_client_certificate);
     bp_socket listener = BP_NET_INVALID_SOCKET;
-    int unused = 0;
     int native_error = 0;
     int ready_reported = 0;
     int ok = 0;
@@ -253,7 +254,6 @@ int bp_serve_wss(const char *address, const char *bridge_path, const char *certi
 #endif
 
     if (context == NULL || !bp_net_valid_unix_path(bridge_path)
-        || !bp_configure_carrier_trust(context, 0, &unused)
         || !bp_load_carrier_identity(context, BP_TLS_WSS, certificate_file, key_fd)
         || bp_net_listen_tcp(address, BP_WSS_MAX_CONNECTIONS, &listener, &native_error) != BP_NET_OK)
         goto finished;
@@ -285,6 +285,7 @@ int bp_serve_wss(const char *address, const char *bridge_path, const char *certi
             peer->context = context;
             peer->incoming = incoming;
             peer->bridge_path = bridge_path;
+            peer->require_client_certificate = require_client_certificate;
             if (start_wss_peer(peer))
                 continue;
             SSL_CTX_free(context);

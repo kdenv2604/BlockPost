@@ -1,5 +1,5 @@
 [Unit]
-Description=BlockPost Gateway Post-Quantum
+Description=BlockPost Quantum-Safe Gateway
 After=network.target
 
 [Service]
@@ -10,7 +10,7 @@ StateDirectory=blockpost-gateway
 StateDirectoryMode=0700
 RuntimeDirectory=blockpost-gateway
 RuntimeDirectoryMode=0750
-UMask=0007
+UMask=0077
 LimitCORE=0
 Environment=BLOCKPOST_EXCHANGE_CONFIG=/etc/blockpost-gateway/exchange.json
 Environment=BLOCKPOST_VAULT_DB=/var/lib/blockpost-gateway/keys.sqlite
@@ -30,6 +30,16 @@ ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 RestrictSUIDSGID=yes
 LockPersonality=yes
 

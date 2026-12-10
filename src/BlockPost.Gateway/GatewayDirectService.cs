@@ -9,7 +9,8 @@ using System.Security.Principal;
 using BlockPost.Exchange;
 
 internal sealed record GatewayDirectSettings(string CertificateFile, string PrivateKeyFile,
-    string? TcpAddress = null, string? QuicAddress = null, string? QuicHelper = null, string? WssAddress = null)
+    string? TcpAddress = null, string? QuicAddress = null, string? QuicHelper = null, string? WssAddress = null,
+    bool RequireCarrierClientCertificate = false)
 {
     public static GatewayDirectSettings Load(string path)
     {
@@ -62,9 +63,11 @@ internal static class GatewayDirectService
                     await StartPrivateCarrierAsync("serve-inner", quic, settings);
             }
             if (settings?.WssAddress is { } wss)
-                await StartAsync("serve-wss", wss, wssSocket, settings.CertificateFile, settings.PrivateKeyFile);
+                await StartAsync("serve-wss", wss, wssSocket, settings.CertificateFile, settings.PrivateKeyFile,
+                    settings.RequireCarrierClientCertificate);
             else if (windows is not null)
-                await StartAsync("serve-wss", windows.WssAddress, wssSocket, windows.CertificateFile, windows.PrivateKeyFile);
+                await StartAsync("serve-wss", windows.WssAddress, wssSocket, windows.CertificateFile, windows.PrivateKeyFile,
+                    requireCarrierClientCertificate: false);
 
             ready.TrySetResult();
             if (loops.Count == 0)
@@ -81,13 +84,14 @@ internal static class GatewayDirectService
                 try { socket = Bind(new UnixDomainSocketEndPoint(path)); }
                 catch { DeleteBridgePath(path); throw; }
                 bridges.Add((socket, path));
-                await StartAsync(command, address, path, direct.CertificateFile, direct.PrivateKeyFile);
+                await StartAsync(command, address, path, direct.CertificateFile, direct.PrivateKeyFile,
+                    direct.RequireCarrierClientCertificate);
                 loops.Add(ServeAsync(socket, capacity, handler, timeout, lifetime.Token));
             }
 
-            async Task StartAsync(string command, string address, string path, string certificate, string key)
+            async Task StartAsync(string command, string address, string path, string certificate, string key,
+                bool requireCarrierClientCertificate)
             {
-                RequireProtectedKey(key);
                 var start = new ProcessStartInfo(helper)
                 {
                     UseShellExecute = false,
@@ -95,21 +99,16 @@ internal static class GatewayDirectService
                     RedirectStandardInput = true,
                     RedirectStandardOutput = true
                 };
+                start.Environment["BLOCKPOST_REQUIRE_CARRIER_CLIENT_CERT"] = requireCarrierClientCertificate ? "1" : "0";
                 foreach (string argument in new[] { command, address, path, certificate })
                     start.ArgumentList.Add(argument);
                 var process = Process.Start(start) ?? throw new IOException("Could not start the transport helper.");
                 processes.Add(process);
                 using var startup = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 startup.CancelAfter(timeout);
-                var keyFile = new FileInfo(key);
-                if (keyFile.Length is <= 0 or > 256 * 1024)
-                    throw new IOException("The direct TLS private key has an invalid size.");
-                byte[] keyBytes = new byte[checked((int)keyFile.Length)];
+                byte[] keyBytes = await ReadProtectedKeyAsync(key, startup.Token);
                 try
                 {
-                    await using var input = new FileStream(key, FileMode.Open, FileAccess.Read,
-                        FileShare.Read, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                    await input.ReadExactlyAsync(keyBytes, startup.Token);
                     await process.StandardInput.BaseStream.WriteAsync(keyBytes, startup.Token);
                     await process.StandardInput.BaseStream.FlushAsync(startup.Token);
                 }
@@ -275,12 +274,29 @@ internal static class GatewayDirectService
         return Path.Combine(directory.FullName, "bridge.sock");
     }
 
-    private static void RequireProtectedKey(string path)
+    internal static async Task<byte[]> ReadProtectedKeyAsync(string path, CancellationToken token)
     {
         var file = new FileInfo(path);
-        if (!file.Exists || file.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+        const FileAttributes unsafeFile = FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device;
+        if (!file.Exists || (file.Attributes & unsafeFile) != 0 ||
             !OperatingSystem.IsWindows() && File.GetUnixFileMode(path) is not
                 (UnixFileMode.UserRead or (UnixFileMode.UserRead | UnixFileMode.UserWrite)))
-            throw new IOException("The direct TLS private key must be a regular owner-only file.");
+            throw new IOException("Закрытый ключ транспорта должен быть обычным файлом с доступом владельца.");
+
+        await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (input.Length is <= 0 or > 256 * 1024)
+            throw new IOException("Недопустимый размер закрытого ключа транспорта.");
+        var key = new byte[checked((int)input.Length)];
+        try
+        {
+            await input.ReadExactlyAsync(key, token);
+            return key;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(key);
+            throw;
+        }
     }
 }

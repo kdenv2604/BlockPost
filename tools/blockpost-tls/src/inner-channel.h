@@ -16,6 +16,8 @@ struct bp_inner_channel {
  * прикладного трафика вызывающий код обязан подтвердить BPI4 соседа. */
 int bp_inner_channel_open(struct bp_inner_channel *channel, enum bp_tls_role role,
                            const char *bridge, int identity_fd, int *native_error);
+int bp_inner_channel_open_with_key(struct bp_inner_channel *channel, enum bp_tls_role role,
+                                    const char *bridge, EVP_PKEY *identity, int *native_error);
 void bp_inner_channel_close(struct bp_inner_channel *channel);
 
 #endif

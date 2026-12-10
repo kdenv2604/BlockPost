@@ -7,7 +7,7 @@
       "quic": "quic://peer.example.net:443",
       "wss": "wss://peer.example.net:443/blockpost/v1/tunnel",
       "tcp": "tls://peer.example.net:8444",
-      "peerIdentity": null
+      "peerIdentity": "REPLACE_WITH_VERIFIED_PEER_IDENTITY"
     }
   ]
 }

@@ -11,8 +11,9 @@ enum bp_transport_status {
 };
 
 int bp_write_transport_status(enum bp_transport_status status);
-int bp_dial_tcp(const char *address, const char *name);
-int bp_dial_carrier_stream(const char *address, const char *name, enum bp_tls_layer layer);
+int bp_dial_tcp(const char *address, const char *name, const char *client_certificate);
+int bp_dial_carrier_stream(const char *address, const char *name, enum bp_tls_layer layer,
+                           const char *client_certificate);
 int bp_serve_tcp(const char *address, const char *bridge, const char *certificate_file);
 
 #endif

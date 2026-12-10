@@ -4,5 +4,6 @@
   "quicAddress": "0.0.0.0:443",
   "certificateFile": "/etc/blockpost-gateway/tls/fullchain.pem",
   "privateKeyFile": "/etc/blockpost-gateway/tls/privkey.pem",
+  "requireCarrierClientCertificate": false,
   "quicHelper": "/opt/blockpost-gateway/quic/linux-x64/BlockPost.Quic"
 }

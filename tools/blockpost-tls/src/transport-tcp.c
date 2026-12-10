@@ -45,7 +45,8 @@ int bp_write_transport_status(enum bp_transport_status status)
     return fwrite(&value, 1, 1, stdout) == 1 && fflush(stdout) == 0;
 }
 
-int bp_dial_carrier_stream(const char *address, const char *name, enum bp_tls_layer layer)
+int bp_dial_carrier_stream(const char *address, const char *name, enum bp_tls_layer layer,
+                           const char *client_certificate)
 {
     bp_socket remote = BP_NET_INVALID_SOCKET;
     bp_socket local = BP_NET_INVALID_SOCKET;
@@ -64,7 +65,8 @@ int bp_dial_carrier_stream(const char *address, const char *name, enum bp_tls_la
     ASN1_OCTET_STRING *ip = a2i_IPADDRESS(name);
     const int ip_literal = ip != NULL;
     ASN1_OCTET_STRING_free(ip);
-    if (context == NULL || !bp_configure_carrier_trust(context, ip_literal, &self_signed_ip))
+    if (context == NULL || !bp_configure_carrier_trust(context, ip_literal, &self_signed_ip)
+        || !bp_load_carrier_client_identity(context, layer, client_certificate))
         goto finished;
     ssl = SSL_new(context);
     if (ssl == NULL || !bp_tls_cert_set_peer_name(ssl, name, self_signed_ip))
@@ -110,9 +112,9 @@ finished:
     return ok;
 }
 
-int bp_dial_tcp(const char *address, const char *name)
+int bp_dial_tcp(const char *address, const char *name, const char *client_certificate)
 {
-    return bp_dial_carrier_stream(address, name, BP_TLS_TCP);
+    return bp_dial_carrier_stream(address, name, BP_TLS_TCP, client_certificate);
 }
 
 struct tcp_peer {
@@ -120,6 +122,7 @@ struct tcp_peer {
     bp_socket incoming;
     const char *bridge;
     unsigned char header[BP_PEER_HEADER_SIZE];
+    int require_client_certificate;
 };
 
 static void release_connection(void)
@@ -162,7 +165,7 @@ static void *relay_tcp_peer(void *argument)
     if (ssl == NULL)
         goto finished;
     SSL_set_accept_state(ssl);
-    bp_tls_stream_init(&stream, ssl, BP_TLS_TCP, 0);
+    bp_tls_stream_init(&stream, ssl, BP_TLS_TCP, peer->require_client_certificate);
     attached = bp_tls_relay_attach(&relay, &stream, peer->incoming, &native_error) == BP_NET_OK;
     if (!attached || bp_tls_relay_handshake(&relay,
                        bp_net_deadline_after(BP_TCP_HANDSHAKE_MS), &native_error) != BP_NET_OK)
@@ -212,7 +215,8 @@ static int start_tcp_peer(struct tcp_peer *peer)
 #endif
 }
 
-static int accept_tcp_peers(bp_socket listener, SSL_CTX *context, const char *bridge)
+static int accept_tcp_peers(bp_socket listener, SSL_CTX *context, const char *bridge,
+                             int require_client_certificate)
 {
     for (;;) {
         struct sockaddr_storage address;
@@ -240,6 +244,7 @@ static int accept_tcp_peers(bp_socket listener, SSL_CTX *context, const char *br
             peer->context = context;
             peer->incoming = incoming;
             peer->bridge = bridge;
+            peer->require_client_certificate = require_client_certificate;
             if (start_tcp_peer(peer))
                 continue;
             SSL_CTX_free(context);
@@ -252,9 +257,9 @@ static int accept_tcp_peers(bp_socket listener, SSL_CTX *context, const char *br
 
 int bp_serve_tcp(const char *address, const char *bridge, const char *certificate_file)
 {
-    SSL_CTX *context = bp_tls_ctx_new(BP_TLS_SERVER, BP_TLS_TCP, 0);
+    int require_client_certificate = 0;
+    SSL_CTX *context = bp_carrier_server_ctx_new(BP_TLS_TCP, &require_client_certificate);
     bp_socket listener = BP_NET_INVALID_SOCKET;
-    int unused = 0;
     int native_error = 0;
     int ready_reported = 0;
     int ok = 0;
@@ -265,12 +270,11 @@ int bp_serve_tcp(const char *address, const char *bridge, const char *certificat
 #endif
 
     if (context != NULL && bp_net_valid_unix_path(bridge)
-        && bp_configure_carrier_trust(context, 0, &unused)
         && bp_load_carrier_identity(context, BP_TLS_TCP, certificate_file, key_fd)
         && bp_net_listen_tcp(address, BP_TCP_MAX_CONNECTIONS, &listener, &native_error) == BP_NET_OK) {
         ready_reported = bp_write_transport_status(BP_TRANSPORT_READY);
         if (ready_reported)
-            ok = accept_tcp_peers(listener, context, bridge);
+            ok = accept_tcp_peers(listener, context, bridge, require_client_certificate);
     }
     if (!ready_reported)
         (void)bp_write_transport_status(BP_TRANSPORT_REJECTED);

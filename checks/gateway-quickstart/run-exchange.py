@@ -123,14 +123,14 @@ def run(args):
         for gateway in (sender, receiver, wrong_peer):
             cleanup.callback(gateway.stop)
         for gateway in (receiver, wrong_peer):
-            gateway.configure(sender, peer_identity=sender.peer_identity)
+            gateway.configure(sender, peer_identity=sender.identities["incoming"])
             write_json(gateway.directory / "trust.json", [
-                dict(peerIdentity=sender.peer_identity, role="gateway", origins=[],
+                dict(peerIdentity=sender.identities["outgoing"], role="gateway", origins=[],
                      name="fixture", tcpRoutes=[gateway.route]),
             ])
 
         receiver.start()
-        configure_sender(sender, receiver, authority, receiver.peer_identity)
+        configure_sender(sender, receiver, authority, receiver.identities["incoming"])
         sender.start()
         check("positive", "PQ_EXCHANGE_POSITIVE_PASS")
         check_plain_http(sender.proxy, application_port)
@@ -146,7 +146,7 @@ def run(args):
                 reserve.bind((HOST, ports[10]))
                 reserve.listen()
                 reserve_port = reserve.getsockname()[1]
-            configure_sender(sender, wrong_peer, authority, receiver.peer_identity, reserve_port)
+            configure_sender(sender, wrong_peer, authority, receiver.identities["incoming"], reserve_port)
             sender.start()
             check("negative", "PQ_EXCHANGE_NEGATIVE_PASS")
             sender.stop()

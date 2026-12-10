@@ -13,8 +13,8 @@ void bp_inner_channel_close(struct bp_inner_channel *channel)
     *channel = (struct bp_inner_channel){ .socket = BP_NET_INVALID_SOCKET };
 }
 
-int bp_inner_channel_open(struct bp_inner_channel *channel, enum bp_tls_role role,
-                           const char *bridge, int identity_fd, int *native_error)
+int bp_inner_channel_open_with_key(struct bp_inner_channel *channel, enum bp_tls_role role,
+                                    const char *bridge, EVP_PKEY *identity, int *native_error)
 {
     *channel = (struct bp_inner_channel){ .socket = BP_NET_INVALID_SOCKET };
     if (!bp_net_valid_unix_path(bridge))
@@ -23,12 +23,10 @@ int bp_inner_channel_open(struct bp_inner_channel *channel, enum bp_tls_role rol
     SSL_CTX *context = bp_tls_ctx_new(role, BP_TLS_INNER, 0);
     if (context == NULL)
         return 0;
-    EVP_PKEY *identity = bp_read_mldsa87_identity(identity_fd);
     if (identity != NULL
         && bp_tls_install_inner_identity(context, identity)
         && bp_tls_cert_check_local(context, role, BP_TLS_INNER))
         channel->ssl = SSL_new(context);
-    EVP_PKEY_free(identity);
     SSL_CTX_free(context);
     if (channel->ssl == NULL)
         return 0;
@@ -50,4 +48,14 @@ int bp_inner_channel_open(struct bp_inner_channel *channel, enum bp_tls_role rol
 
     bp_inner_channel_close(channel);
     return 0;
+}
+
+int bp_inner_channel_open(struct bp_inner_channel *channel, enum bp_tls_role role,
+                           const char *bridge, int identity_fd, int *native_error)
+{
+    EVP_PKEY *identity = bp_read_mldsa87_identity(identity_fd);
+    const int opened = bp_inner_channel_open_with_key(channel, role, bridge, identity,
+                                                       native_error);
+    EVP_PKEY_free(identity);
+    return opened;
 }

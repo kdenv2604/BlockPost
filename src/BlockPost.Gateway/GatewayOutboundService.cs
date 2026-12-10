@@ -1,17 +1,16 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Security.Cryptography;
-using BlockPost;
 using BlockPost.Security;
 
 internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, string exchangeSocket,
-    Func<GatewayPqIdentity> loadIdentity, LearningStore learning, GatewayPeerStore peers,
-    BlacklistStore blacklist, int maximumConcurrentTunnels, TimeSpan timeout, string helper,
+    Func<GatewayPqIdentity> loadIdentity, GatewayLearningStore learning,
+    GatewayPeerPolicy policy, int maximumConcurrentTunnels, TimeSpan timeout, string helper,
     Func<CancellationToken, CancellationTokenSource?>? enterOutgoing = null)
 {
     private static readonly byte[] Accepted = "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray();
     private static readonly byte[] BadRequest = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
+    private static readonly byte[] ProxyAuthenticationRequired = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"BlockPost\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
     private static readonly byte[] Forbidden = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
     private static readonly byte[] BadGateway = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
     private static readonly byte[] Unavailable = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
@@ -57,11 +56,11 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
         using (local)
         {
             NetworkStream stream = local.GetStream();
-            string? authority;
+            (string Authority, bool Authorized)? request;
             using (var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(stopping))
             {
                 readDeadline.CancelAfter(timeout);
-                try { authority = await GatewayConnectRequest.ReadAuthorityAsync(stream, readDeadline.Token); }
+                try { request = await GatewayConnectRequest.ReadAsync(stream, settings.ProxyAuthorizationHash, readDeadline.Token); }
                 catch (InvalidDataException)
                 {
                     await WriteErrorAsync(stream, BadRequest, stopping);
@@ -70,9 +69,14 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                 catch (Exception error) when (error is IOException or SocketException or OperationCanceledException) { return; }
             }
 
-            if (authority is null)
+            if (request is not { } parsed)
                 return;
-            if (!settings.Routes.TryGetValue(authority, out var route))
+            if (!parsed.Authorized)
+            {
+                await WriteErrorAsync(stream, ProxyAuthenticationRequired, stopping);
+                return;
+            }
+            if (!settings.Routes.TryGetValue(parsed.Authority, out var route))
             {
                 await WriteErrorAsync(stream, Forbidden, stopping);
                 return;
@@ -90,35 +94,44 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                 var lifetime = admission?.Token ?? stopping;
                 string binding = string.Join('|', route.Authority, route.Quic?.AbsoluteUri, route.Wss?.AbsoluteUri,
                     route.Tcp?.AbsoluteUri);
-                string? pinned = peers.Find("outgoing", binding, route.Route);
+                string? pinned = learning.FindApproved("outgoing", binding, route.Route);
                 string? configured = route.PeerIdentity;
                 if (configured is not null && pinned is not null && configured != pinned)
                     throw new AuthenticationException("Закреплённый ключ не совпадает с текущей настройкой маршрута.");
                 string? expected = configured ?? pinned;
-                LearningStatus? window = expected is null ? learning.ReadStatus() : null;
-                if (window is { IsActive: false })
+                var window = expected is null ? learning.ReadStatus() : null;
+                if (expected is null && window is null)
                     throw new AuthenticationException("Ключ партнёра неизвестен. Откройте окно самообучения.");
-                if (expected is not null && IsBlocked(expected))
-                    throw new AuthenticationException("Ключ партнёра отозван.");
-
                 using var carrier = await GatewayOutboundTransport.ConnectAsync(route.Quic, route.Wss, route.Tcp,
-                    helper, timeout, lifetime);
+                    helper, timeout, lifetime, settings.ClientIdentity);
                 using var identity = loadIdentity();
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
                 handshake.CancelAfter(timeout);
                 await using var secure = await GatewayPqChannel.AuthenticateAsync(carrier.Socket, helper, exchangeSocket,
                     identity, expected, server: false, handshake.Token);
                 identity.Dispose();
-                if (IsBlocked(secure.PeerIdentity))
-                    throw new AuthenticationException("Ключ партнёра отозван.");
+                using var peerLease = policy.Acquire(secure.PeerIdentity, secure.PeerRoot, lifetime);
+                if (peerLease is null)
+                    throw new AuthenticationException("Удостоверение партнёра отозвано или устарело.");
+                using var revoked = peerLease.Token.Register(handshake.Cancel);
+                if (window is not null)
+                {
+                    // При первом контакте приложение не получает CONNECT 200. Обе стороны
+                    // сохраняют кандидата, затем оператор сверяет и подтверждает отпечатки.
+                    await GatewaySecureTunnel.RequestLearningAsync(secure.Stream, route.Route, handshake.Token);
+                    await GatewaySecureTunnel.FinishLearningAsync(secure, timeout, handshake.Token);
+                    if (learning.TryStage(window.Epoch, "outgoing", binding, route.Route, secure.PreferredPeerIdentity) !=
+                        GatewayLearningAdmission.Pending)
+                        throw new AuthenticationException("Кандидат не принят в текущем окне знакомства.");
+                    await carrier.CompleteAsync(timeout, peerLease.Token);
+                    await WriteErrorAsync(stream, Forbidden, stopping);
+                    return;
+                }
                 await GatewaySecureTunnel.RequestRouteAsync(secure.Stream, route.Route, handshake.Token);
-                if (window is not null && learning.ReadStatus() != window)
-                    throw new AuthenticationException("Окно самообучения изменилось во время знакомства.");
-                peers.Remember("outgoing", binding, route.Route, secure.PeerIdentity);
                 await ConfirmAsync(handshake.Token);
                 handshake.CancelAfter(Timeout.InfiniteTimeSpan);
-                await GatewaySecureTunnel.RelayAsync(secure, local, timeout, lifetime);
-                await carrier.CompleteAsync(timeout, lifetime);
+                await GatewaySecureTunnel.RelayAsync(secure, local, timeout, peerLease.Token);
+                await carrier.CompleteAsync(timeout, peerLease.Token);
             }
             catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error))
             {
@@ -134,9 +147,6 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
             }
         }
     }
-
-    private bool IsBlocked(string signingSpki) => blacklist.Contains("SHA256:" +
-        Convert.ToHexString(SHA256.HashData(Convert.FromBase64String(signingSpki))));
 
     private static async Task WriteErrorAsync(NetworkStream stream, byte[] response, CancellationToken stopping)
     {

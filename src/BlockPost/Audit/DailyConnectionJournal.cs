@@ -12,7 +12,7 @@ public enum ConnectionRejectionReason
 {
     InvalidEnvelope, InvalidSignature, Blocklisted, UnknownPeer, AccessDenied,
     RoleMismatch, UnknownProfile, ProfileDisabled, ProfileNotAllowed, Replay,
-    InvalidRecipient, InvalidRoute, InvalidCiphertext, Unavailable
+    InvalidRecipient, InvalidRoute, InvalidCiphertext, Unavailable, PendingApproval
 }
 
 public enum ConnectionPeerRole { Gateway, Client }
@@ -102,8 +102,10 @@ public sealed class DailyConnectionJournal
 
         if (peer is not null)
         {
-            if (peer.Fingerprint is not { Length: 71 } fingerprint ||
-                !string.Equals(BlacklistKeys.Normalize(fingerprint), fingerprint, StringComparison.Ordinal))
+            string fingerprint = peer.Fingerprint;
+            bool sha256 = fingerprint is { Length: 71 } && fingerprint.StartsWith("SHA256:", StringComparison.Ordinal);
+            bool sha384 = fingerprint is { Length: 103 } && fingerprint.StartsWith("SHA384:", StringComparison.Ordinal);
+            if ((!sha256 && !sha384) || fingerprint.AsSpan(7).IndexOfAnyExcept("0123456789ABCDEF") >= 0)
                 throw new ArgumentException("Требуется канонический отпечаток проверенного ключа.", nameof(peer));
             if (peer.Role is { } role && !Enum.IsDefined(role) ||
                 peer.Name is { } name && (name.Length is 0 or > 128 || name.Any(char.IsControl)) ||

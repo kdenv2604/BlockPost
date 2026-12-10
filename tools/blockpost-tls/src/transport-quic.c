@@ -82,7 +82,7 @@ static SSL *open_client_stream(SSL *connection, bp_socket udp, int *native_error
     }
 }
 
-int bp_dial_quic(const char *address, const char *name)
+int bp_dial_quic(const char *address, const char *name, const char *client_certificate)
 {
     bp_socket udp = BP_NET_INVALID_SOCKET;
     bp_socket local = BP_NET_INVALID_SOCKET;
@@ -102,7 +102,8 @@ int bp_dial_quic(const char *address, const char *name)
     ASN1_OCTET_STRING_free(ip);
     if (context == NULL
         || SSL_CTX_set_domain_flags(context, SSL_DOMAIN_FLAG_SINGLE_THREAD) != 1
-        || !bp_configure_carrier_trust(context, ip_literal, &self_signed_ip))
+        || !bp_configure_carrier_trust(context, ip_literal, &self_signed_ip)
+        || !bp_load_carrier_client_identity(context, BP_TLS_QUIC, client_certificate))
         goto finished;
     phase = "connection policy";
     connection = SSL_new(context);

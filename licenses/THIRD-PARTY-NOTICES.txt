@@ -32,8 +32,8 @@ Windows builds copy the notices alongside the helper.
 
 https://github.com/golang/go/tree/go1.26.4
 
-BlockPost Post-Quantum transport helper
-BlockPost.Quic is built with Go 1.27.4 and quic-go v0.65.0.
+Historical BlockPost Post-Quantum transport helper before 4.0.0
+Earlier BlockPost.Quic releases were built with Go 1.27.4 and quic-go v0.65.0.
 quic-go uses the MIT License and its original notice is in quic-go/0.65.0.
 The Go standard library and linked golang.org/x/crypto v0.54.0,
 golang.org/x/net v0.56.0 and golang.org/x/sys v0.47.0 code use BSD-3-Clause.
@@ -43,7 +43,7 @@ modules can vary by target. Distribute these notices with the helper.
 https://github.com/golang/go/tree/go1.27.4
 https://github.com/quic-go/quic-go/tree/v0.65.0
 
-OpenSSL native helper development
+OpenSSL native transport helper for Gateway 4.0.0
 The native helper for Gateway 4.0.0 links OpenSSL 4.1.1 statically.
 The upstream Apache License 2.0 and copyright notices are in
 OpenSSL/4.1.1/LICENSE.txt. The source archive and signing key are pinned

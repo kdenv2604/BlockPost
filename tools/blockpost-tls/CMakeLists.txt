@@ -131,11 +131,16 @@ add_library(blockpost_tls_core STATIC
     src/tls-stream.c
     src/tls-relay.c
     src/identity-input.c
+    src/dual-auth.c
+    src/dual-keys.c
     src/inner-channel.c
+    src/inner-command.c
     src/inner-identity.c
     src/net-socket.c
     src/peer-header.c
     src/quic-stream.c
+    src/root-binding.c
+    src/root-command.c
     src/stdio-bridge.c
     src/transport-identity.c
     src/transport-quic.c
@@ -203,6 +208,9 @@ if(BUILD_TESTING)
     add_test(NAME tls_inner_channel COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/inner-channel-check.py"
         $<TARGET_FILE:tls_inner_channel_check>)
+    add_test(NAME tls_inner_commands COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/inner-channel-check.py"
+        $<TARGET_FILE:BlockPost.Quic> dual)
     add_test(NAME tls_wss_http COMMAND tls_wss_http_check)
     add_test(NAME tls_wss_commands COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/wss-commands.py"
@@ -216,7 +224,7 @@ if(BUILD_TESTING)
         set_tests_properties(tls_relay PROPERTIES TIMEOUT 20)
     endif()
     set_tests_properties(tls_tcp_commands tls_quic_commands tls_stdio_bridge tls_inner_channel
-        tls_wss_http tls_wss_commands PROPERTIES TIMEOUT 50)
+        tls_inner_commands tls_wss_http tls_wss_commands PROPERTIES TIMEOUT 50)
     add_test(NAME tls_source_policy COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/src"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check-source.cmake")

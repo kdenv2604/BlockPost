@@ -50,6 +50,7 @@ struct quic_peer {
     quic_flag *stopping;
     quic_flag done;
     int active;
+    int require_client_certificate;
 };
 
 struct quic_signal_state {
@@ -263,9 +264,13 @@ static void *serve_quic_peer(void *argument)
     int clean = 0;
     unsigned char header[BP_PEER_HEADER_SIZE];
 
+    /* Общая функция QUIC обслуживает и исходящие подключения. Здесь перед
+     * передачей потока явно проверяем требование клиентского сертификата. */
     if (get_flag(peer->stopping) ||
         bp_quic_handshake(connection, peer->udp,
-                          bp_net_deadline_after(BP_QUIC_HANDSHAKE_MS), 1, NULL) != BP_NET_OK)
+                          bp_net_deadline_after(BP_QUIC_HANDSHAKE_MS), 1, NULL) != BP_NET_OK ||
+        (peer->require_client_certificate &&
+         !bp_tls_check(connection, BP_TLS_QUIC, peer->require_client_certificate)))
         goto finished;
     stream = take_quic_stream(peer);
     if (stream == NULL || get_flag(peer->stopping) ||
@@ -361,7 +366,8 @@ static void stop_quic_workers(struct quic_peer peers[BP_QUIC_MAX_PEERS], quic_fl
     }
 }
 
-static int accept_quic_peers(SSL *listener, bp_socket udp, const char *bridge, int *native_error)
+static int accept_quic_peers(SSL *listener, bp_socket udp, const char *bridge,
+                              int require_client_certificate, int *native_error)
 {
     struct quic_peer peers[BP_QUIC_MAX_PEERS] = {0};
     quic_flag stopping;
@@ -384,6 +390,7 @@ static int accept_quic_peers(SSL *listener, bp_socket udp, const char *bridge, i
                     peer->udp = udp;
                     peer->bridge = bridge;
                     peer->stopping = &stopping;
+                    peer->require_client_certificate = require_client_certificate;
                     init_flag(&peer->done);
                     if (start_quic_peer(peer)) {
                         peer->active = 1;
@@ -405,12 +412,12 @@ static int accept_quic_peers(SSL *listener, bp_socket udp, const char *bridge, i
 
 int bp_serve_quic(const char *address, const char *bridge, const char *certificate_file)
 {
-    SSL_CTX *context = bp_tls_ctx_new(BP_TLS_SERVER, BP_TLS_QUIC, 0);
+    int require_client_certificate = 0;
+    SSL_CTX *context = bp_carrier_server_ctx_new(BP_TLS_QUIC, &require_client_certificate);
     SSL *domain = NULL;
     SSL *listener = NULL;
     bp_socket udp = BP_NET_INVALID_SOCKET;
     struct quic_signal_state signals = {0};
-    int unused = 0;
     int native_error = 0;
     int ready_reported = 0;
     int signals_installed = 0;
@@ -422,7 +429,6 @@ int bp_serve_quic(const char *address, const char *bridge, const char *certifica
 #endif
 
     if (context == NULL || !bp_net_valid_unix_path(bridge) ||
-        !bp_configure_carrier_trust(context, 0, &unused) ||
         !bp_load_carrier_identity(context, BP_TLS_QUIC, certificate_file, key_fd) ||
         bp_net_listen_udp(address, &udp, &native_error) != BP_NET_OK)
         goto finished;
@@ -446,7 +452,7 @@ int bp_serve_quic(const char *address, const char *bridge, const char *certifica
 
     signals_installed = install_quic_signals(&signals);
     if (signals_installed && (ready_reported = bp_write_transport_status(BP_TRANSPORT_READY)))
-        ok = accept_quic_peers(listener, udp, bridge, &native_error);
+        ok = accept_quic_peers(listener, udp, bridge, require_client_certificate, &native_error);
 
 finished:
     if (!ready_reported)

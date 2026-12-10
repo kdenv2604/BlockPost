@@ -27,6 +27,8 @@ public static class AeadSqliteVault
         );
         """;
 
+    private readonly record struct EncryptedSecret(byte[] Nonce, byte[] Tag, byte[] Ciphertext);
+
     // Вызывающий владеет возвращённым буфером и обязан очистить его после использования.
     public static byte[] Read(string databasePath, string sqliteLibraryPath, string keyFilePath, string scope)
     {
@@ -38,6 +40,14 @@ public static class AeadSqliteVault
             throw new FileNotFoundException("Файл сейфа отсутствует.", error);
         }
         using var database = new Sqlite(databasePath, sqliteLibraryPath, writable: false);
+        var encrypted = ReadEncryptedSecret(database);
+        var key = ReadKey(keyFilePath);
+        try { return Decrypt(encrypted, key, aad); }
+        finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    private static EncryptedSecret ReadEncryptedSecret(Sqlite database)
+    {
         using (var table = database.Prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vault_secret';"))
             if (!table.Step()) throw new FileNotFoundException("В сейфе ещё нет записи.");
 
@@ -53,45 +63,58 @@ public static class AeadSqliteVault
         var ciphertext = statement.Blob(4, 1, MaximumSecretSize);
         if (statement.Step())
             throw new CryptographicException("В сейфе обнаружено несколько записей.");
+        return new EncryptedSecret(nonce, tag, ciphertext);
+    }
 
-        var key = ReadKey(keyFilePath);
-        byte[]? plaintext = null;
+    private static byte[] Decrypt(EncryptedSecret encrypted, ReadOnlySpan<byte> key, ReadOnlySpan<byte> aad)
+    {
+        var plaintext = new byte[encrypted.Ciphertext.Length];
         try
         {
-            plaintext = new byte[ciphertext.Length];
             using var cipher = new AesGcm(key, TagSize);
-            cipher.Decrypt(nonce, ciphertext, tag, plaintext, aad);
-            var result = plaintext;
-            plaintext = null;
-            return result;
+            cipher.Decrypt(encrypted.Nonce, encrypted.Ciphertext, encrypted.Tag, plaintext, aad);
+            return plaintext;
         }
-        finally
+        catch
         {
-            CryptographicOperations.ZeroMemory(key);
-            if (plaintext is not null) CryptographicOperations.ZeroMemory(plaintext);
+            CryptographicOperations.ZeroMemory(plaintext);
+            throw;
         }
+    }
+
+    private static EncryptedSecret Encrypt(ReadOnlySpan<byte> secret, ReadOnlySpan<byte> key, ReadOnlySpan<byte> aad)
+    {
+        var nonce = RandomNumberGenerator.GetBytes(NonceSize);
+        var tag = new byte[TagSize];
+        var ciphertext = new byte[secret.Length];
+        using var cipher = new AesGcm(key, TagSize);
+        cipher.Encrypt(nonce, secret, ciphertext, tag, aad);
+        return new EncryptedSecret(nonce, tag, ciphertext);
+    }
+
+    private static void BindEncryptedSecret(Statement statement, EncryptedSecret encrypted)
+    {
+        statement.Bind(1, encrypted.Nonce);
+        statement.Bind(2, encrypted.Tag);
+        statement.Bind(3, encrypted.Ciphertext);
+    }
+
+    private static void RequireSecretSize(ReadOnlySpan<byte> secret, string parameter)
+    {
+        if (secret.IsEmpty || secret.Length > MaximumSecretSize)
+            throw new ArgumentOutOfRangeException(parameter, "Допускается секрет размером от 1 байта до 1 МиБ.");
     }
 
     public static void WriteNew(string databasePath, string sqliteLibraryPath, string keyFilePath, string scope,
         ReadOnlySpan<byte> secret)
     {
-        if (secret.IsEmpty || secret.Length > MaximumSecretSize)
-            throw new ArgumentOutOfRangeException(nameof(secret), "Допускается секрет размером от 1 байта до 1 МиБ.");
+        RequireSecretSize(secret, nameof(secret));
         (databasePath, sqliteLibraryPath, keyFilePath) = ResolvePaths(databasePath, sqliteLibraryPath, keyFilePath);
         var aad = AssociatedData(scope);
-        var nonce = RandomNumberGenerator.GetBytes(NonceSize);
-        var tag = new byte[TagSize];
-        var ciphertext = new byte[secret.Length];
         var key = ReadKey(keyFilePath);
-        try
-        {
-            using var cipher = new AesGcm(key, TagSize);
-            cipher.Encrypt(nonce, secret, ciphertext, tag, aad);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(key);
-        }
+        EncryptedSecret encrypted;
+        try { encrypted = Encrypt(secret, key, aad); }
+        finally { CryptographicOperations.ZeroMemory(key); }
 
         EnsureDatabaseFile(databasePath);
         using var database = new Sqlite(databasePath, sqliteLibraryPath, writable: true);
@@ -105,9 +128,7 @@ public static class AeadSqliteVault
                 WHERE NOT EXISTS (SELECT 1 FROM vault_secret);
                 """))
             {
-                statement.Bind(1, nonce);
-                statement.Bind(2, tag);
-                statement.Bind(3, ciphertext);
+                BindEncryptedSecret(statement, encrypted);
                 if (statement.Step() || database.Changes != 1)
                     throw new IOException("Сейф уже содержит запись.");
             }
@@ -116,6 +137,58 @@ public static class AeadSqliteVault
         catch
         {
             // Сохраняем исходную ошибку. Закрытие соединения также откатывает незавершённую операцию.
+            database.TryRollback();
+            throw;
+        }
+    }
+
+    // Сравнение и замена происходят под одной блокировкой SQLite. В ожидаемой
+    // записи вызывающий код хранит уже проверенное поколение ключей.
+    internal static bool TryReplace(string databasePath, string sqliteLibraryPath, string keyFilePath, string scope,
+        ReadOnlySpan<byte> expectedRecord, ReadOnlySpan<byte> replacement)
+    {
+        RequireSecretSize(expectedRecord, nameof(expectedRecord));
+        RequireSecretSize(replacement, nameof(replacement));
+        (databasePath, sqliteLibraryPath, keyFilePath) = ResolvePaths(databasePath, sqliteLibraryPath, keyFilePath);
+        var aad = AssociatedData(scope);
+        using var database = new Sqlite(databasePath, sqliteLibraryPath, writable: true);
+        database.Execute("PRAGMA synchronous = FULL;");
+        database.Execute("BEGIN IMMEDIATE;");
+        try
+        {
+            var previous = ReadEncryptedSecret(database);
+            var key = ReadKey(keyFilePath);
+            EncryptedSecret next;
+            try
+            {
+                var plaintext = Decrypt(previous, key, aad);
+                bool matches;
+                try { matches = CryptographicOperations.FixedTimeEquals(plaintext, expectedRecord); }
+                finally { CryptographicOperations.ZeroMemory(plaintext); }
+
+                if (!matches)
+                {
+                    database.Execute("ROLLBACK;");
+                    return false;
+                }
+                next = Encrypt(replacement, key, aad);
+            }
+            finally { CryptographicOperations.ZeroMemory(key); }
+
+            using (var statement = database.Prepare("""
+                UPDATE vault_secret SET nonce = ?1, tag = ?2, ciphertext = ?3
+                WHERE singleton = 1 AND version = 1;
+                """))
+            {
+                BindEncryptedSecret(statement, next);
+                if (statement.Step() || database.Changes != 1)
+                    throw new IOException("Запись сейфа для замены отсутствует.");
+            }
+            database.Execute("COMMIT;");
+            return true;
+        }
+        catch
+        {
             database.TryRollback();
             throw;
         }

@@ -2,37 +2,38 @@
 
 Postquanten-Schutz
 
-[Alle Sprachen](../../README.md)
+[Alle Sprachen](../../README.md#languages)
 
-BlockPost verbindet vertrauenswürdige Systeme über verschlüsselte Tunnel. BlockPost Gateway verwendet dasselbe signierte TCP-Tunnelprofil für QUIC, WSS und TLS/TCP. Der optionale lokale CONNECT-Proxy akzeptiert nur konfigurierte Host-Port-Paare und probiert die aktivierten Transporte in der Reihenfolge **QUIC → WSS → TLS/TCP**. Jeder angenommene Tunnel führt zum freigegebenen lokalen TCP-Dienst. Browser, die ML-KEM-1024 und ML-DSA-87 in TLS unterstützen und dem Zertifikat vertrauen, erhalten bei Anfragen ohne WebSocket-Upgrade die Seite **BlockPost · 403 Forbidden**.
+BlockPost ist ein Open-Source-Gateway, das bestehende TCP-Dienste schnell über verschlüsselte Tunnel zwischen vertrauenswürdigen Systemen verbindet. Der optionale lokale CONNECT-Proxy akzeptiert konfigurierte Host-Port-Paare. Alle drei Transporte leiten Anwendungsdaten als TCP-Bytestrom an einen freigegebenen Dienst weiter. Der Gateway versucht aktivierte Transporte in der Reihenfolge **QUIC → WSS → TLS/TCP** und wechselt nur bei Nichterreichbarkeit. Fehler bei TLS, Identitäts- oder Routenprüfung beenden den Verbindungsversuch.
 
-Das WSS-Profil 4.0.0 akzeptiert nur `GET /blockpost/v1/tunnel` mit einem HTTP/1.1-WebSocket-Upgrade und exakt `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Andere Anfragen erhalten nach erfolgreichem TLS die gebrandete 403-Seite.
+## Protokoll 4.0.0
 
-## Installation
+Äußere und innere Verbindungen verwenden TLS 1.3, `TLS_AES_256_GCM_SHA384`, die Hybridgruppe `SecP384r1MLKEM1024` (ML-KEM-1024 und ephemeres P-384-ECDHE) und ML-DSA-87-Zertifikate. Jeder Handshake leitet neue Verkehrsschlüssel ab. Sitzungswiederaufnahme, Tickets und 0-RTT sind deaktiviert. Das Profil weist RSA, P-256 und frühere Protokollversionen zurück.
 
-**BlockPost Gateway** enthält systemd-Vorlagen für Linux und benötigt ASP.NET Core Runtime 10 sowie SQLite ab 3.37 mit Mutex-Unterstützung. [Gateway-Versionen und SHA‑256 herunterladen](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
+QUIC und direktes TLS/TCP verwenden außen ALPN `blockpost-inner-stream/3`. WSS verwendet ALPN `http/1.1` und akzeptiert `GET /blockpost/v1/tunnel` mit einem HTTP/1.1-WebSocket-Upgrade und exakt `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Andere Anfragen erhalten nach erfolgreichem TLS die Seite **BlockPost · 403 Forbidden**. Der innere ALPN lautet für alle Transporte `blockpost-inner/4`.
 
-**3.4.0 Unified** verwendet dasselbe Postquanten-Tunnelprofil wie Gateway 1.4.0 und ergänzt die automatische Rotation der Gateway-Schlüssel. Beide verwalteten DLLs in den Paketen sind obfuskiert. Für jede der sieben Plattformen gibt es ein eigenes Archiv. [3.4.0 Unified herunterladen](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/tag/v3.4.0-unified)
+Die Identität `BPI4` umfasst einen ML-DSA-87-Schlüssel für die gegenseitige TLS-Authentisierung und einen separaten ECDSA-P-384-Schlüssel für einen an die Sitzung gebundenen Nachweis. Für die Schlüsselrotation können Gegenstellen die SLH-DSA-SHAKE-256s-Stammidentität `BPR1` hinterlegen. Ihre Signatur bindet die aktuelle `BPI4` zeitlich begrenzt an die Stammidentität. Der vollständige Fingerabdruck `SHA384:` umfasst alle Bytes der Identität. Bibliotheken von Drittanbietern können weitere Algorithmen unterstützen. Der Gateway erzwingt dieses Profil für Handshake und Identitätsprüfung. [Protokoll](../protocol.md)
 
-Das native Hilfsprogramm übernimmt alle drei Transporte und den inneren Kanal unter Windows x64 und ARM64, Linux x64 und ARM64 sowie FreeBSD i386, x64 und ARM64. [Gateway-Installation](../DEPLOY.md)
+Eingehende und ausgehende Verbindungen verwenden getrennte Identitäten und Stammschlüssel. Hinterlegung, Rotation und Widerruf gelten für die Identität der jeweiligen Richtung.
 
-Synchronisieren Sie die Uhren auf beiden Systemen per NTP, damit der Gateway die Gültigkeitsdauer der Zertifikate prüfen kann.
+## Gateways einlernen
 
-Der Gateway verschlüsselt private Schlüssel mit AES-256-GCM, bevor er sie in SQLite speichert. systemd stellt dem Dienst den separat verwahrten Schlüssel zur Entschlüsselung als Credential bereit.
+Aktivieren Sie `allowLearning` für die vorgesehene ausgehende Route. Die Funktion `gateway` ist in der Installationsanleitung beschrieben.
 
-## Lernmodus für Gateways
+1. Öffnen Sie auf beiden Gateways mit `gateway learning enable 2m --from <IP|CIDR>` ein Lernfenster für die erwartete Adresse oder das Netz der Gegenstelle.
+2. Senden Sie eine Anfrage über die vorhandene Route. Die erste Anfrage erfasst die Gegenstelle als Kandidaten unter `gateway learning pending`. Schließen Sie beide Fenster mit `gateway learning disable`.
+3. Tauschen Sie die Berichte von `gateway learning fingerprints` über einen vertrauenswürdigen Kanal aus. Prüfen Sie vollständige SHA-384-Fingerabdrücke und Routen mit `gateway learning compare peer.json`.
+4. Bestätigen Sie den geprüften Fingerabdruck auf beiden Seiten mit `gateway learning approve SHA384:...` und wiederholen Sie die Anfrage.
 
-Gateway 1.4.0 verlangt TLS 1.3 mit ML-KEM-1024 und ML-DSA-87 für QUIC, WSS, direktes TCP und den inneren Kanal. Die Gateways authentisieren sich gegenseitig mit ML-DSA-87-Zertifikaten. Der SHA‑256-Fingerabdruck umfasst die vollständige `BPI3`-Identität mit dem öffentlichen Schlüssel im DER-SPKI-Format. Sitzungswiederaufnahme und 0‑RTT sind deaktiviert. Erneuern Sie beim Umstieg die Transportzertifikate, führen Sie `init pq` aus und registrieren Sie die Gateways erneut.
+Aktualisieren Sie beim Wechsel zu 4.0.0 beide Gegenstellen, stellen Sie die Transportzertifikate neu aus, führen Sie `gateway init pq` aus und hinterlegen Sie die geprüften Identitäten erneut. [Schnellstart](../DEPLOY.md#gateway-learning) · [Umstieg](../DEPLOY.md#gateway-migration)
 
-Bibliotheken von Drittanbietern können klassische asymmetrische Algorithmen unterstützen. Der Tunnel im ausgelieferten BlockPost verwendet ausschließlich ML-KEM-1024 für den Schlüsselaustausch und ML-DSA-87 für Signaturen.
+## Kompilieren und installieren
 
-Öffnen Sie auf beiden Gateways mit `gateway learning enable 2m` das Lernfenster und verwenden Sie eine vorhandene Route. Schließen Sie das Fenster mit `gateway learning disable`. Tauschen Sie die Ausgabe von `gateway learning fingerprints` über einen vertrauenswürdigen Kanal aus und vergleichen Sie sie mit `gateway learning compare peer.json`. Beide Enden müssen das neue Protokoll verwenden.
+Version 4.0.0 wird vor der Veröffentlichung geprüft. Separate Pakete sind für Windows x64 und ARM64, Linux x64 und ARM64, FreeBSD i386, x64 und ARM64 sowie macOS x64 und ARM64 vorgesehen. Jedes Paket wird auf seiner Zielplattform geprüft. Der Gateway benötigt ASP.NET Core Runtime 10, SQLite ab 3.37 mit Mutex-Unterstützung und das native Hilfsprogramm für die jeweilige Architektur.
 
-[Quick start](../DEPLOY.md#gateway-learning) · [Protocol](../protocol.md)
+Erstellen Sie den Gateway mit dem .NET 10 SDK und `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Das native Hilfsprogramm bindet die festgelegte Version OpenSSL 4.1.1 statisch ein. Der Gateway speichert private Schlüssel in mit AES-256-GCM verschlüsselten SQLite-Einträgen. Der Schlüssel zur Entschlüsselung bleibt separat. [Natives Hilfsprogramm kompilieren](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
-## Aus dem Quellcode bauen
-
-Erstellen Sie den Gateway mit dem .NET 10 SDK und `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Das Hilfsprogramm wird mit Go 1.27.4 erstellt. [Gateway-Installation](../DEPLOY.md)
+[Installation](../DEPLOY.md) · [Bis zu 64 gleichzeitige Tunnel konfigurieren](../DEPLOY.md#gateway-capacity)
 
 ## Lizenz
 

@@ -2,32 +2,39 @@
 
 Kuantum sonrası koruma
 
-[Tüm diller](../../README.md)
+[Tüm diller](../../README.md#languages)
 
-BlockPost, güvenilen düğümleri şifreli tünellerle birbirine bağlar ve yalnızca izin verilen rotalara erişim verir. Gateway, QUIC, WSS ve TLS/TCP üzerinden aynı imzalı TCP tüneli profilini kullanır. İsteğe bağlı yerel CONNECT vekil sunucusu yalnızca yapılandırılmış ana makine ve bağlantı noktası çiftlerini kabul eder ve etkin taşıma yöntemlerini **QUIC → WSS → TLS/TCP** sırasıyla dener. Kabul edilen her tünel yetkili yerel TCP hizmetine yönlendirilir. TLS içinde ML-KEM-1024 ve ML-DSA-87’yi destekleyen ve sertifikaya güvenen tarayıcılar, WebSocket yükseltmesi içermeyen isteklerde **BlockPost · 403 Forbidden** sayfasını alır.
+BlockPost, mevcut TCP hizmetlerini güvenilen düğümler arasında hızla şifreli tünellere alan açık kaynaklı bir ağ geçididir. İsteğe bağlı yerel CONNECT vekil sunucusu yapılandırılmış ana makine ve bağlantı noktası çiftlerini kabul eder. Üç taşıma yöntemi de uygulama verisini yetkili hizmete bir TCP akışı olarak iletir. Gateway etkin taşıma yöntemlerini **QUIC → WSS → TLS/TCP** sırasıyla dener ve yalnızca taşıma yöntemine erişilemediğinde sıradakine geçer. TLS, kimlik veya rota doğrulaması başarısız olursa bağlantı denemesi sona erer.
 
-4.0.0 WSS profili yalnızca HTTP/1.1 WebSocket yükseltmesi içeren `GET /blockpost/v1/tunnel` isteğini ve tam olarak `Sec-WebSocket-Protocol: blockpost-inner-stream-v3` başlığını kabul eder. Diğer istekler TLS başarıyla kurulduktan sonra markalı 403 sayfasını alır.
+## 4.0.0 protokolü
 
-## İndirme ve kurulum
+Dış ve iç bağlantılar TLS 1.3, `TLS_AES_256_GCM_SHA384`, hibrit `SecP384r1MLKEM1024` grubu (ML-KEM-1024 ve geçici P-384 ECDHE) ve ML-DSA-87 sertifikaları kullanır. Her el sıkışması yeni trafik anahtarları üretir. Oturum sürdürme, oturum biletleri ve 0-RTT kapalıdır. Profil RSA, P-256 ve önceki protokol sürümlerini reddeder.
 
-Gateway, Linux için systemd şablonlarını içerir. Sistemde ASP.NET Core Runtime 10 ve mutex desteği olan SQLite 3.37 veya üzeri gerekir. [Gateway sürümleri ve SHA‑256](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases)
+QUIC ve doğrudan TLS/TCP bağlantılarında dış ALPN `blockpost-inner-stream/3` değerini alır. WSS, `http/1.1` ALPN’sini kullanır ve HTTP/1.1 WebSocket yükseltmesi içeren `GET /blockpost/v1/tunnel` isteğini tam olarak `Sec-WebSocket-Protocol: blockpost-inner-stream-v3` başlığıyla kabul eder. Diğer istekler TLS başarıyla kurulduktan sonra **BlockPost · 403 Forbidden** sayfasını alır. Üç taşıma yönteminin iç ALPN değeri `blockpost-inner/4` olarak belirlenmiştir.
 
-**3.4.0 Unified**, Gateway 1.4.0 ile aynı kuantum sonrası tünel profilini kullanır ve ağ geçidi anahtarlarının otomatik olarak yenilenmesini sağlar. Dağıtımdaki iki yönetilen DLL de obfüske edilmiştir. Yedi platformun her biri için ayrı bir arşiv vardır. [3.4.0 Unified sürümünü indirin](https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/tag/v3.4.0-unified)
+`BPI4` kimliği, karşılıklı TLS ile doğrulanan ML-DSA-87 anahtarını ve oturuma bağlı bir kanıtı imzalayan ayrı bir ECDSA P-384 anahtarını bir araya getirir. Anahtar yenilemesi için eşler SLH-DSA-SHAKE-256s kök kimliği `BPR1` değerini sabitleyebilir. Kökün imzaladığı bağlama, geçerli `BPI4` kimliğini sınırlı bir süre için doğrular. `SHA384:` parmak izi kimliğin tüm baytlarını kapsar. Üçüncü taraf kitaplıklar başka algoritmaları destekleyebilir. Ağ geçidi el sıkışma ve kimlik doğrulamasında bu profili uygular. [Protokol](../protocol.md)
 
-Sertifikaların geçerlilik süresini denetlemek için iki düğümün saatini NTP ile eşitleyin. Gateway, özel anahtarlarını SQLite içinde AES‑256‑GCM ile şifrelenmiş kayıtlar olarak saklar. Şifreyi açan anahtar ayrı bir sistem kimlik bilgisi olarak yüklenir.
+Gelen ve giden bağlantılar ayrı kimlikler ve kök anahtarlar kullanır. Sabitleme, anahtar yenilemesi ve iptal seçilen yönün kimliği için geçerlidir.
 
-Yerel yardımcı program Windows x64 ve ARM64, Linux x64 ve ARM64 ve FreeBSD i386, x64 ve ARM64 üzerinde üç taşıma yöntemini ve iç kanalı destekler. [Gateway kurulumu](../DEPLOY.md)
+## Güvenilen ağ geçitlerini ekleme
 
-## Gateway öğrenme modu
+İlgili giden rota için `allowLearning` seçeneğini etkinleştirin. Kurulum kılavuzu `gateway` işlevini açıklar.
 
-Gateway 1.4.0, QUIC, WSS, doğrudan TCP ve iç kanal için ML-KEM-1024 ve ML-DSA-87 ile TLS 1.3 kullanır. Ağ geçitleri ML-DSA-87 sertifikalarıyla birbirlerinin kimliğini doğrular. SHA‑256 parmak izi, DER SPKI biçimindeki açık anahtarı içeren `BPI3` kimliğinin tamamını kapsar. Oturum sürdürme ve 0‑RTT kapalıdır. Geçişte taşıma sertifikalarını yeniden düzenleyin, `init pq` komutunu çalıştırın ve ağ geçitlerini yeniden kaydedin.
+1. Her iki ağ geçidinde `gateway learning enable 2m --from <IP|CIDR>` komutuyla bir pencere açın. Diğer ağ geçidinin beklenen adresini veya ağını kullanın.
+2. Mevcut rota üzerinden bir istek gönderin. İlk istek, `gateway learning pending` listesine bir aday ekler. Her iki pencereyi `gateway learning disable` ile kapatın.
+3. `gateway learning fingerprints` raporlarını güvenilir bir kanal üzerinden paylaşın. Tam SHA-384 parmak izlerini ve rotaları `gateway learning compare peer.json` ile denetleyin.
+4. Her iki tarafta doğrulanan parmak izini `gateway learning approve SHA384:...` ile onaylayın ve isteği tekrarlayın.
 
-Üçüncü taraf kitaplıkları klasik asimetrik algoritmaları destekleyebilir. Hazır BlockPost derlemesindeki tünel, anahtar değişimi için yalnızca ML-KEM-1024 ve imzalar için yalnızca ML-DSA-87 kullanır.
+4.0.0 sürümüne geçerken iki ucu da güncelleyin, taşıma sertifikalarını yeniden düzenleyin, `gateway init pq` komutunu çalıştırın ve doğrulanan kimlikleri yeniden kaydedin. [Hızlı başlangıç](../DEPLOY.md#gateway-learning) · [Geçiş](../DEPLOY.md#gateway-migration)
 
-Her iki ağ geçidinde `gateway learning enable 2m` komutunu çalıştırın ve mevcut bir rotayı kullanın. Pencereyi `gateway learning disable` ile kapatın. `gateway learning fingerprints` raporlarını güvenilir bir kanal üzerinden paylaşın ve `gateway learning compare peer.json` ile karşılaştırın. Her iki uç yeni protokolü kullanmalıdır.
+## Derleme ve kurulum
 
-[Quick start](../DEPLOY.md#gateway-learning) · [Protocol](../protocol.md)
+4.0.0 sürümünün yayın öncesi doğrulaması sürüyor. Windows x64 ve ARM64, Linux x64 ve ARM64, FreeBSD i386, x64 ve ARM64 ve macOS x64 ve ARM64 için ayrı paketler planlanıyor. Her paket kendi hedef platformunda doğrulanır. Gateway için ASP.NET Core Runtime 10, mutex desteği olan SQLite 3.37 veya üzeri ve ana makine mimarisine uygun yerel yardımcı program gerekir.
 
-## Derleme ve lisans
+Gateway’i .NET 10 SDK ile `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true` komutuyla derleyin. Yerel yardımcı program, sabitlenmiş OpenSSL 4.1.1 sürümüne statik olarak bağlanır. Ağ geçidi özel anahtarlarını SQLite içinde AES-256-GCM ile şifrelenmiş kayıtlarda saklar. Şifreyi açan anahtar ayrı tutulur. [Yerel yardımcı programı derleme](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
-Gateway’i .NET 10 SDK ile `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true` komutuyla derleyin. Yerel yardımcı program için Go 1.27.4 gerekir. BlockPost’un kodu MIT lisansı ile dağıtılır. [Lisans](../../LICENSE) · [Üçüncü taraf bileşenler](../THIRD-PARTY.md)
+[Kurulum kılavuzu](../DEPLOY.md) · [64 eşzamanlı tünele kadar kapasiteyi yapılandırma](../DEPLOY.md#gateway-capacity)
+
+## Lisans
+
+BlockPost’un kodu MIT lisansı ile dağıtılır. [Lisans](../../LICENSE) · [Üçüncü taraf bileşenler](../THIRD-PARTY.md)
