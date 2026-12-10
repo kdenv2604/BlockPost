@@ -419,6 +419,9 @@ static int dns_request_init(struct bp_dns_request *request)
     if (error != 0) {
         return error;
     }
+#ifdef __APPLE__
+    error = pthread_cond_init(&request->completed, NULL);
+#else
     pthread_condattr_t attributes;
     error = pthread_condattr_init(&attributes);
     if (error == 0) {
@@ -428,6 +431,7 @@ static int dns_request_init(struct bp_dns_request *request)
         }
         pthread_condattr_destroy(&attributes);
     }
+#endif
     if (error != 0) {
         pthread_mutex_destroy(&request->lock);
     }
@@ -544,13 +548,21 @@ static int dns_wait(struct bp_dns_request *request, uint64_t deadline_ms, int bu
     DWORD error = GetLastError();
     return error == ERROR_TIMEOUT ? NET_TIMEOUT : (int)error;
 #else
-    (void)budget_ms;
     if (deadline_ms == BP_NET_WAIT_FOREVER) {
         return pthread_cond_wait(&request->completed, &request->lock);
     }
+#ifdef __APPLE__
+    /* macOS не позволяет выбрать CLOCK_MONOTONIC для condition variable.
+     * Передаём пересчитанный остаток через API относительного ожидания. */
+    struct timespec remaining = {(time_t)(budget_ms / 1000),
+                                 (long)(budget_ms % 1000) * 1000000L};
+    return pthread_cond_timedwait_relative_np(&request->completed, &request->lock, &remaining);
+#else
+    (void)budget_ms;
     struct timespec deadline = {(time_t)(deadline_ms / UINT64_C(1000)),
                                 (long)(deadline_ms % UINT64_C(1000)) * 1000000L};
     return pthread_cond_timedwait(&request->completed, &request->lock, &deadline);
+#endif
 #endif
 }
 
