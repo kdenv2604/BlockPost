@@ -19,6 +19,7 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -113,7 +114,7 @@ static int refused(void)
         return 0;
     }
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr.s_addr = htonl(0x7f000001u);
     int error = 0;
     int reserved = bind(bound, (struct sockaddr *)&address, sizeof(address)) == 0 &&
         local_endpoint(bound, AF_INET, endpoint, sizeof(endpoint));

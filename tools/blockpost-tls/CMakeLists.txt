@@ -202,7 +202,13 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/wss-commands.py"
         $<TARGET_FILE:BlockPost.Quic> $<TARGET_FILE:tls_profile_check>)
     set_tests_properties(tls_profile_and_loopback tls_identity_input tls_peer_header
-        tls_relay tls_net_socket PROPERTIES TIMEOUT 20)
+        tls_net_socket PROPERTIES TIMEOUT 20)
+    # The 4 KiB half-close stress case takes about 40 seconds on FreeBSD i386.
+    if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+        set_tests_properties(tls_relay PROPERTIES TIMEOUT 60)
+    else()
+        set_tests_properties(tls_relay PROPERTIES TIMEOUT 20)
+    endif()
     set_tests_properties(tls_tcp_commands tls_stdio_bridge tls_inner_channel tls_wss_http tls_wss_commands PROPERTIES TIMEOUT 50)
     add_test(NAME tls_source_policy COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIRECTORY=${CMAKE_CURRENT_SOURCE_DIR}/src"

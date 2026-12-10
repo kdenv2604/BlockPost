@@ -34,6 +34,7 @@ typedef int bp_io_count;
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sys/un.h>

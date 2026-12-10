@@ -19,6 +19,12 @@
 #endif
 
 enum { TRANSFER_BYTES = 1024 * 1024, IO_TIMEOUT_MS = 10000 };
+#if defined(__FreeBSD__)
+/* The 4 KiB socket-buffer half-close stress case is slower on FreeBSD i386. */
+enum { RELAY_TRANSFER_TIMEOUT_MS = 60000 };
+#else
+enum { RELAY_TRANSFER_TIMEOUT_MS = 10000 };
+#endif
 
 struct endpoint {
     bp_socket wire;
@@ -216,7 +222,7 @@ static int exchange(bp_socket client, bp_socket server, int reply_after_eof)
 {
     struct application apps[2] = { { .socket = client, .seed = 42 },
                                     { .socket = server, .seed = 137 } };
-    const uint64_t deadline = bp_net_deadline_after(IO_TIMEOUT_MS);
+    const uint64_t deadline = bp_net_deadline_after(RELAY_TRANSFER_TIMEOUT_MS);
     while (bp_net_now_ms() < deadline) {
         struct bp_net_watch watches[2];
         size_t count = 0;

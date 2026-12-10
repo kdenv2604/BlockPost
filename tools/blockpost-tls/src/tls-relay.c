@@ -2,6 +2,9 @@
 #include "tls-relay.h"
 
 #include <openssl/crypto.h>
+#ifndef _WIN32
+#include <errno.h>
+#endif
 
 enum { BP_RELAY_CHUNK = 16 * 1024, BP_RELAY_WIRE_CAPACITY = 32 * 1024 };
 
@@ -283,6 +286,30 @@ static int send_plain(bp_socket plain_socket, struct relay_buffer *buffer,
     return 1;
 }
 
+static int shutdown_plain_write(bp_socket socket, int input_eof, int *native_error)
+{
+    int shutdown_error = 0;
+    if (bp_net_shutdown_write(socket, &shutdown_error) == BP_NET_OK)
+        return 1;
+
+    /* FreeBSD reports ENOTCONN when the local bridge peer has already closed
+     * its whole Unix socket after sending EOF. In that case the output side is
+     * already gone; accept only this redundant shutdown after observed EOF. */
+#ifdef _WIN32
+    const int peer_already_closed = shutdown_error == WSAENOTCONN;
+#else
+    const int peer_already_closed = shutdown_error == ENOTCONN;
+#endif
+    if (!input_eof || !peer_already_closed) {
+        if (native_error != NULL)
+            *native_error = shutdown_error;
+        return 0;
+    }
+    if (native_error != NULL)
+        *native_error = 0;
+    return 1;
+}
+
 static int receive_plain(bp_socket plain_socket, struct relay_buffer *buffer,
                          int *progress, int *native_error)
 {
@@ -418,7 +445,7 @@ enum bp_net_result bp_tls_relay_run_with_output(struct bp_tls_relay *relay,
              * Обратное направление живёт до собственного завершения. */
             const int closed = close_output != NULL
                 ? close_output(output_context) == 1
-                : bp_net_shutdown_write(plain_socket, native_error) == BP_NET_OK;
+                : shutdown_plain_write(plain_socket, state.to_tls.eof, native_error);
             if (!closed)
                 break;
             state.plain_write_closed = 1;

@@ -28,6 +28,7 @@ typedef volatile LONG bp_bridge_flag;
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 typedef pthread_t bp_thread;
@@ -127,7 +128,7 @@ static int bp_bind_loopback(bp_socket socket, struct sockaddr_in *address)
     int size = (int)sizeof(*address);
     memset(address, 0, sizeof(*address));
     address->sin_family = AF_INET;
-    address->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address->sin_addr.s_addr = htonl(0x7f000001u);
     return bind(socket, (const struct sockaddr *)address, size) == 0 &&
            getsockname(socket, (struct sockaddr *)address, &size) == 0 &&
            size == (int)sizeof(*address);
