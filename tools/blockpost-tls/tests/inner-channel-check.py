@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+import errno
 import secrets
 import socket
 import subprocess
@@ -23,7 +24,14 @@ def identity_frame():
 def forward_ciphertext(source, destination):
     while record := source.recv(16384):
         destination.sendall(record)
-    destination.shutdown(socket.SHUT_WR)
+    try:
+        destination.shutdown(socket.SHUT_WR)
+    except OSError as error:
+        # Darwin may report ENOTCONN when the authenticated peer has already
+        # closed after sending its TLS close_notify; the relay thread can lose
+        # the race to that orderly shutdown after all payload was forwarded.
+        if error.errno != errno.ENOTCONN:
+            raise
 
 
 def close_child(child):

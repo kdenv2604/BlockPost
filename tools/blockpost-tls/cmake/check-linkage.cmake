@@ -4,6 +4,8 @@ string(TOLOWER "${tool_name}" tool_name)
 set(arguments "${HELPER}")
 if(tool_name STREQUAL "dumpbin")
     list(PREPEND arguments /dependents)
+elseif(tool_name STREQUAL "otool")
+    list(PREPEND arguments -L)
 endif()
 execute_process(
     COMMAND "${DEPENDENCY_TOOL}" ${arguments}
