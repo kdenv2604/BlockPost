@@ -1,4 +1,4 @@
-# BlockPost Gateway Post-Quantum
+# BlockPost Quantum-Safe Gateway
 
 Post-quantum protection
 
@@ -33,7 +33,7 @@ To migrate to 4.0.0, update both peers, reissue their transport certificates, ru
 
 ## Build and deploy
 
-Version 4.0.0 is undergoing release verification. The nine packaging targets are Windows x64 and ARM64, Linux x64 and ARM64, FreeBSD i386, x64, and ARM64, and macOS x64 and ARM64. Each target has its own package and verification. Gateway requires .NET and ASP.NET Core Runtime 10.0.16 or newer, SQLite 3.54.1 or newer with mutex support, and the native helper for the host architecture.
+[Release 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) provides packages for Windows, Linux and macOS on x64 and ARM64, plus FreeBSD i386 and x64. FreeBSD ARM64 is still under validation. [FreeBSD installation](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Gateway requires .NET and ASP.NET Core Runtime 10.0.16 or newer, SQLite 3.54.1 or newer with mutex support, and the native helper for the host architecture.
 
 Build Gateway with .NET SDK 10.0.405 or newer and `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. The native helper statically links the pinned OpenSSL 4.1.1 build. Gateway stores private keys in SQLite records encrypted with AES-256-GCM and uses a separate unlock key. [Build the native helper](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 

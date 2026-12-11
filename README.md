@@ -1,4 +1,4 @@
-# BlockPost Gateway Post-Quantum
+# BlockPost Quantum-Safe Gateway
 
 ## Languages
 
@@ -45,7 +45,7 @@ WSS принимает только `GET /blockpost/v1/tunnel` с HTTP/1.1 WebSo
 
 ## Сборка и развёртывание
 
-4.0.0 проходит проверку перед выпуском. Для Windows x64 и ARM64, Linux x64 и ARM64, FreeBSD i386, x64 и ARM64, macOS x64 и ARM64 предусмотрены отдельные пакеты. Каждый пакет проверяется на целевой платформе. Для запуска нужны .NET и ASP.NET Core Runtime не ниже 10.0.16, SQLite 3.54.1 или новее с поддержкой мьютексов и нативный помощник `BlockPost.Quic` для архитектуры узла.
+В [выпуске 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) доступны пакеты для Windows, Linux и macOS на x64 и ARM64, а также для FreeBSD i386 и x64. Пакет FreeBSD ARM64 проходит проверку. [Установка FreeBSD](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Для запуска нужны .NET и ASP.NET Core Runtime не ниже 10.0.16, SQLite 3.54.1 или новее с поддержкой мьютексов и нативный помощник `BlockPost.Quic` для архитектуры узла.
 
 Соберите Gateway с .NET SDK 10.0.405 или новее. Для нативного помощника используется закреплённая OpenSSL 4.1.1 со статической линковкой. [Сборка нативного помощника](tools/blockpost-tls/OPENSSL-SOURCE.md)
 

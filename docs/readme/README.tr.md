@@ -1,4 +1,4 @@
-# BlockPost Gateway Post-Quantum
+# BlockPost Quantum-Safe Gateway
 
 Kuantum sonrası koruma
 
@@ -29,7 +29,7 @@ Gelen ve giden bağlantılar ayrı kimlikler ve kök anahtarlar kullanır. Sabit
 
 ## Derleme ve kurulum
 
-4.0.0 sürümünün yayın öncesi doğrulaması sürüyor. Windows x64 ve ARM64, Linux x64 ve ARM64, FreeBSD i386, x64 ve ARM64 ve macOS x64 ve ARM64 için ayrı paketler planlanıyor. Her paket kendi hedef platformunda doğrulanır. Gateway için .NET ve ASP.NET Core Runtime 10.0.16 veya üzeri, mutex desteği olan SQLite 3.54.1 veya üzeri ve ana makine mimarisine uygun yerel yardımcı program gerekir.
+[4.0.0 sürümü](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0), Windows, Linux ve macOS için x64 ve ARM64 paketleri ile FreeBSD için i386 ve x64 paketlerini içerir. FreeBSD ARM64 paketi hâlâ doğrulanıyor. [FreeBSD kurulumu](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Gateway için .NET ve ASP.NET Core Runtime 10.0.16 veya üzeri, mutex desteği olan SQLite 3.54.1 veya üzeri ve ana makine mimarisine uygun yerel yardımcı program gerekir.
 
 Gateway’i .NET SDK 10.0.405 veya üzeriyle `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true` komutuyla derleyin. Yerel yardımcı program, sabitlenmiş OpenSSL 4.1.1 sürümüne statik olarak bağlanır. Ağ geçidi özel anahtarlarını SQLite içinde AES-256-GCM ile şifrelenmiş kayıtlarda saklar. Şifreyi açan anahtar ayrı tutulur. [Yerel yardımcı programı derleme](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 

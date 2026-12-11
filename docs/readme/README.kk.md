@@ -1,4 +1,4 @@
-# BlockPost Gateway Post-Quantum
+# BlockPost Quantum-Safe Gateway
 
 Посткванттық қорғаныс
 
@@ -29,7 +29,7 @@ QUIC пен тікелей TLS/TCP үшін сыртқы ALPN — `blockpost-inn
 
 ## Құрастыру және орнату
 
-4.0.0 нұсқасы шығару алдында тексеріліп жатыр. Windows x64 пен ARM64, Linux x64 пен ARM64, FreeBSD i386, x64 пен ARM64 және macOS x64 пен ARM64 жүйелеріне бөлек пакеттер көзделген. Әр пакет өз платформасында тексеріледі. Шлюзге .NET және ASP.NET Core Runtime 10.0.16 немесе жаңарақ, мьютекстерді қолдайтын SQLite 3.54.1 немесе жаңарақ нұсқа және торап архитектурасына сай нативті көмекші қажет.
+[4.0.0 шығарылымында](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) Windows, Linux және macOS үшін x64 және ARM64, ал FreeBSD үшін i386 және x64 пакеттері бар. FreeBSD ARM64 пакеті әлі тексеріліп жатыр. [FreeBSD жүйесіне орнату](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Шлюзге .NET және ASP.NET Core Runtime 10.0.16 немесе жаңарақ, мьютекстерді қолдайтын SQLite 3.54.1 немесе жаңарақ нұсқа және торап архитектурасына сай нативті көмекші қажет.
 
 Шлюзді .NET SDK 10.0.405 немесе жаңарақ көмегімен `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true` пәрмені арқылы құрастырыңыз. Нативті көмекші бекітілген OpenSSL 4.1.1 нұсқасына статикалық түрде байланысады. Шлюз жабық кілттерді SQLite ішінде AES-256-GCM арқылы шифрлап сақтайды. Шифрды ашу кілті бөлек сақталады. [Нативті көмекшіні құрастыру](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 

@@ -1,4 +1,4 @@
-# BlockPost Gateway на FreeBSD
+# BlockPost Quantum-Safe Gateway на FreeBSD
 
 Выполните `uname -m` и скачайте архив выпуска для своей архитектуры. Каждый архив содержит нативный помощник Gateway.
 
@@ -14,7 +14,7 @@
 
 Проверьте среды командой `dotnet --list-runtimes` из того же `dotnet`, которым будет запускаться служба. В выводе должны быть обе записи `Microsoft.NETCore.App 10.0.16` и `Microsoft.AspNetCore.App 10.0.16` (или новее).
 
-Для FreeBSD 14 i386 обе среды доступны в отдельном выпуске порта .NET. Для запуска Gateway загрузите файлы `dotnet-runtime-10.0.16-freebsd-14-i386.tar.gz` и `aspnetcore-runtime-10.0.16-freebsd-14-i386.tar.gz`. Сверьте контрольные суммы из выпуска и распакуйте оба архива в общий каталог. В сервисе укажите полный путь к расположенному там `dotnet`. Перед запуском службы выполните этим же `dotnet` команду `dotnet /usr/local/libexec/blockpost-gateway/BlockPost.Gateway.dll --version`. [Выпуск .NET для FreeBSD 14 i386](https://github.com/kdenv2604/runtime/releases/tag/freebsd-i386-v10.0.16-sdk-10.0.405)
+Проверенные .NET и ASP.NET Core 10.0.16 доступны для FreeBSD i386, x64 и ARM64 в одном [релизе рантаймов](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16). Для готовых архивов BlockPost 4.0.0 на FreeBSD i386 и x64 используйте [актуальный установщик](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md), который сам скачивает нужные рантаймы и проверяет их SHA-256.
 
 ## Установить файлы и задать маршруты
 

@@ -1,4 +1,4 @@
-# BlockPost Gateway Post-Quantum
+# BlockPost Quantum-Safe Gateway
 
 Protection post-quantique
 
@@ -29,7 +29,7 @@ Pour passer à la version 4.0.0, mettez à jour les deux pairs, réémettez leur
 
 ## Compiler et déployer
 
-La version 4.0.0 est en cours de validation avant publication. Des paquets individuels sont prévus pour Windows x64 et ARM64, Linux x64 et ARM64, FreeBSD i386, x64 et ARM64, et macOS x64 et ARM64. Chaque paquet est vérifié sur sa plateforme cible. La passerelle nécessite .NET et ASP.NET Core Runtime 10.0.16 ou ultérieur, SQLite 3.54.1 ou ultérieur avec prise en charge des mutex, ainsi que l’utilitaire natif adapté à l’architecture.
+La [version 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) propose des paquets pour Windows, Linux et macOS en x64 et ARM64, ainsi que pour FreeBSD i386 et x64. Le paquet FreeBSD ARM64 est encore en cours de validation. [Installation sous FreeBSD](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). La passerelle nécessite .NET et ASP.NET Core Runtime 10.0.16 ou ultérieur, SQLite 3.54.1 ou ultérieur avec prise en charge des mutex, ainsi que l’utilitaire natif adapté à l’architecture.
 
 Compilez la passerelle avec le SDK .NET 10.0.405 ou ultérieur et `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. L’utilitaire natif lie statiquement la version OpenSSL 4.1.1 fixée par le projet. La passerelle chiffre ses clés privées dans SQLite avec AES-256-GCM et conserve séparément la clé de déchiffrement. [Compiler l’utilitaire natif](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
