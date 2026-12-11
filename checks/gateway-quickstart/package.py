@@ -74,6 +74,8 @@ FREEBSD_DEPLOY_FILES = FREEBSD_EXECUTABLES + (
     "deploy/freebsd/trust.json.example",
 )
 FREEBSD_RELEASE_SOURCE = "15c6a93a99ddf7e35612f86430d744406df0602b"
+# Опубликованный потомок 15c6a93a добавляет только открытые ключи проверки выпуска.
+FREEBSD_RELEASE_PACKAGING_BASE = "d6d38ed8de83d47ceaad6ef550f936d86082a36f"
 FREEBSD_RELEASE_APP_MANIFEST_SHA256 = "0f501e464c23c201fc24b1e8d348f2f7de2e1638eba02be0ae05ca84302c3817"
 FREEBSD_RELEASE_HELPER_SHA256 = {
     "freebsd-i386": "158ff930583c6a2f885482e35e759466cdd799c8be9726906f69b37d369e5d92",
@@ -139,11 +141,12 @@ def clean_source_revision():
 
 
 def verify_freebsd_release_packaging(packaging_revision):
-    if (packaging_revision == FREEBSD_RELEASE_SOURCE
-            or git("merge-base", FREEBSD_RELEASE_SOURCE, packaging_revision) != FREEBSD_RELEASE_SOURCE):
+    if (packaging_revision == FREEBSD_RELEASE_PACKAGING_BASE
+            or git("merge-base", FREEBSD_RELEASE_PACKAGING_BASE,
+                   packaging_revision) != FREEBSD_RELEASE_PACKAGING_BASE):
         raise ValueError("The FreeBSD release add-on requires a packaging commit based on the tested source")
     changed = git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z",
-                  FREEBSD_RELEASE_SOURCE, packaging_revision, "--").split("\0")
+                  FREEBSD_RELEASE_PACKAGING_BASE, packaging_revision, "--").split("\0")
     unexpected = set(filter(None, changed)) - FREEBSD_RELEASE_PACKAGING_FILES
     if unexpected:
         raise ValueError(f"Changes outside the FreeBSD packaging overlay: {', '.join(sorted(unexpected))}")
