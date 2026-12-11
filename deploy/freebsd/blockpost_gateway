@@ -1,0 +1,29 @@
+#!/bin/sh
+# PROVIDE: blockpost_gateway
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=blockpost_gateway
+rcvar=blockpost_gateway_enable
+load_rc_config "$name"
+: "${blockpost_gateway_enable:=NO}"
+
+command=/usr/sbin/daemon
+pidfile=/var/run/blockpost-gateway/daemon.pid
+command_args="-P $pidfile -S -T blockpost_gateway -u blockpost /usr/local/libexec/blockpost-gateway/run-gateway.sh serve"
+required_files="/usr/local/etc/blockpost-gateway/exchange.json /usr/local/etc/blockpost-gateway/vault.key"
+start_precmd=blockpost_gateway_prepare
+
+blockpost_gateway_prepare() {
+    # /var/run очищается при загрузке, а сокет создаёт непривилегированная служба.
+    install -d -m 0750 -o blockpost -g blockpost /var/run/blockpost-gateway
+    if [ ! -f /usr/local/etc/blockpost-gateway/direct.json ] &&
+        [ ! -f /usr/local/etc/blockpost-gateway/outbound.json ]; then
+        warn 'configure direct.json or outbound.json before starting BlockPost'
+        return 1
+    fi
+}
+
+run_rc_command "$1"

@@ -1,76 +1,43 @@
 # BlockPost Gateway на FreeBSD
 
-Выполните `uname -m` и скачайте архив выпуска для своей архитектуры. Каждый архив содержит нативный помощник Gateway.
+| Система | Архив BlockPost |
+|---|---|
+| FreeBSD 14.5 i386 | `*-freebsd-i386.tar.gz` |
+| FreeBSD 15.1 x64 (amd64) | `*-freebsd-x64.tar.gz` |
+| FreeBSD 15.1 ARM64 | `*-freebsd-arm64.tar.gz` |
 
-| `uname -m` | Архив | Нативный помощник в архиве |
-|---|---|---|
-| `amd64` | `*-freebsd-x64.tar.gz` | `app/quic/freebsd-x64/BlockPost.Quic` |
-| `arm64` | `*-freebsd-arm64.tar.gz` | `app/quic/freebsd-arm64/BlockPost.Quic` |
-| `i386` | `*-freebsd-i386.tar.gz` | `app/quic/freebsd-i386/BlockPost.Quic` |
+## Установка на чистой машине
 
-## Установить среду выполнения
-
-Архив Gateway использует установленную на сервере среду выполнения. Подберите нативный порт .NET 10.0.16 или новее для вашей архитектуры и выпуска FreeBSD. Ранние runtime содержат известные уязвимости и приложением не принимаются. Установите библиотеки и данные ICU, а также SQLite 3.54.1 или новее с поддержкой мьютексов. [Порт .NET для FreeBSD](https://freebsdfoundation.org/project/net-dotnet-port/) · [`lang/dotnet` в дереве портов FreeBSD](https://cgit.freebsd.org/ports/tree/lang/dotnet)
-
-Проверьте среды командой `dotnet --list-runtimes` из того же `dotnet`, которым будет запускаться служба. В выводе должны быть обе записи `Microsoft.NETCore.App 10.0.16` и `Microsoft.AspNetCore.App 10.0.16` (или новее).
-
-Для FreeBSD 14 i386 обе среды доступны в отдельном выпуске порта .NET. Для запуска Gateway загрузите файлы `dotnet-runtime-10.0.16-freebsd-14-i386.tar.gz` и `aspnetcore-runtime-10.0.16-freebsd-14-i386.tar.gz`. Сверьте контрольные суммы из выпуска и распакуйте оба архива в общий каталог. В сервисе укажите полный путь к расположенному там `dotnet`. Перед запуском службы выполните этим же `dotnet` команду `dotnet /usr/local/libexec/blockpost-gateway/BlockPost.Gateway.dll --version`. [Выпуск .NET для FreeBSD 14 i386](https://github.com/kdenv2604/runtime/releases/tag/freebsd-i386-v10.0.16-sdk-10.0.405)
-
-## Установить файлы и задать маршруты
-
-Проверьте SHA-256 архива командой `sha256` и сравните результат с файлом `.sha256` выпуска. Распакуйте архив. Пример использует `/usr/local/libexec/blockpost-gateway` для приложения, `/usr/local/etc/blockpost-gateway` для настроек и `/var/db/blockpost-gateway` для ключей и состояния. Дальнейшие команды установки выполняются от `root`.
+Возьмите `install-freebsd.sh`, `tools/release-verification.sh` и `release-keys/` из одной доверенной копии этого репозитория. Из её корня выполните от root:
 
 ```sh
-pw groupadd blockpost
-pw useradd blockpost -g blockpost -d /nonexistent -s /usr/sbin/nologin
-install -d -m 0755 /usr/local/libexec/blockpost-gateway
-cp -R app/. /usr/local/libexec/blockpost-gateway/
-install -d -m 0750 -o root -g blockpost /usr/local/etc/blockpost-gateway
-install -d -m 0700 -o blockpost -g blockpost /var/db/blockpost-gateway
-install -d -m 0750 -o blockpost -g blockpost /var/run/blockpost-gateway
+sh install-freebsd.sh 4.0.0
 ```
 
-Скопируйте примеры `exchange.json`, `trust.json`, `direct.json` и `outbound.json` из `deploy/gateway`, уберите `.example` и подставьте свои пути. `exchange.json` должен указывать на `/var/run/blockpost-gateway/tunnel.sock`, путь `/var/db/blockpost-gateway/exchange.sqlite` и физический файл библиотеки SQLite. Для получения пути выполните `realpath /usr/local/lib/libsqlite3.so.0`. Выберите порт сервиса, который слушает локально. В `trust.json` добавьте доверенных партнёров или сохраните `[]`, если будете знакомить шлюзы в режиме обучения. Перед запуском сделайте `trust.json` доступным только учётной записи службы `blockpost`, с правами `0400` или `0600`.
+Скрипт определит архитектуру, установит зависимости через `pkg`, проверит обе подписи `SHA384SUMS` и SHA‑384 архива BlockPost. Затем скачает .NET и ASP.NET Core 10.0.16 для выбранной платформы, сверит закреплённые SHA‑256 и установит рантаймы рядом со шлюзом. [Архивы BlockPost](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) · [Рантаймы .NET](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 
-Для 64 одновременных входящих туннелей задайте `"maximumConcurrentTunnels": 64` в `/usr/local/etc/blockpost-gateway/exchange.json` и перезапустите службу `rc.d`, которая запускает Gateway. [Лимиты и проверка нагрузки](DEPLOY.md#gateway-capacity)
-
-Нативный помощник нужен для QUIC, WSS, TLS/TCP и внутреннего TLS. Gateway находит его в каталоге `quic` внутри приложения по архитектуре процесса. Для нестандартного каталога задайте абсолютный путь в `quicHelper` или `BLOCKPOST_QUIC_HELPER`. Например, на FreeBSD x64 это `/usr/local/libexec/blockpost-gateway/quic/freebsd-x64/BlockPost.Quic`. Сохраните режим `0755`.
-
-Для всех внешних входов укажите PEM-цепочку с ключами и подписями ML‑DSA‑87, а также закрытый ключ сервера с режимом `0400` или `0600`, доступный владельцу службы. `wssAddress` задаёт HTTPS-порт фирменной страницы 403 и WSS. `tcpAddress` задаёт отдельный TCP-порт, `quicAddress` — UDP-порт. Для непривилегированной службы подходят, например, TCP и UDP 9443 и прямой TCP 8444. При публикации на 443 перенаправляйте трафик на уровне TCP и UDP, оставляя TLS на Gateway.
-
-## Инициализировать и запустить
-
-При новой установке создайте ключ хранилища. При обновлении используйте существующий файл ключа.
+Для установки без доступа к GitHub передайте каталог с нужным архивом BlockPost, `SHA384SUMS`, обеими подписями и архивами рантаймов. Зависимости `pkg` в этом режиме должны быть установлены заранее. Нужны SQLite 3.54.1 или новее с мьютексами, ICU, MIT Kerberos, libinotify, libunwind и OpenSSL 3.5 или новее для проверки подписей. [Имена файлов рантаймов](../deploy/freebsd/RUNTIME.md)
 
 ```sh
-umask 077
-key=/usr/local/etc/blockpost-gateway/vault.key
-if [ ! -e "$key" ]; then
-  openssl rand -out "$key" 32
-  chown blockpost:blockpost "$key"
-  chmod 0400 "$key"
-fi
+sh install-freebsd.sh 4.0.0 --from-directory /path/to/archives
 ```
 
-Для первого запуска определите функцию `gateway`. При необходимости замените путь `/usr/local/bin/dotnet` на путь нативной среды. Если прямые входы или CONNECT не нужны, уберите соответствующие переменные. Для `direction` и `learning` используйте ту же функцию.
+Установщик готовит службу `blockpost_gateway`, ключ хранилища и базовую конфигурацию. При существующей установке он выдаст её путь. До обновления сохраните состояние, конфигурацию и ключ хранилища. [Обновление и миграция](DEPLOY.md#gateway-migration)
+
+## Настроить маршруты и включить службу
+
+1. В `/usr/local/etc/blockpost-gateway/exchange.json` замените пример `local-service` своим маршрутом. Для 64 туннелей задайте `"maximumConcurrentTunnels": 64`. [Лимиты шлюза](DEPLOY.md#gateway-capacity)
+2. Для входящих соединений скопируйте `direct.json.example` в `direct.json`, укажите порты, доверенную цепочку сертификата имени шлюза и закрытый ключ с доступом только у пользователя службы. Пример использует TCP/UDP 9443 для WSS/QUIC и TCP 8444 для прямого TLS. Для публикации на 443 перенаправляйте TCP и UDP, оставляя TLS на Gateway.
+3. Для исходящих CONNECT скопируйте `outbound.json.example` в `outbound.json` и укажите адреса, маршруты и проверенные идентификаторы соседей. Партнёров добавляют в `trust.json` либо через подтверждённое обучение. [Знакомство шлюзов и CONNECT](DEPLOY.md#gateway-learning)
+4. Включите службу и проверьте её:
 
 ```sh
-gateway() {
-  sudo -u blockpost /bin/sh -c 'umask 007; cd /usr/local/libexec/blockpost-gateway && exec "$@"' gateway /usr/bin/env \
-    BLOCKPOST_EXCHANGE_CONFIG=/usr/local/etc/blockpost-gateway/exchange.json \
-    BLOCKPOST_DIRECT_CONFIG=/usr/local/etc/blockpost-gateway/direct.json \
-    BLOCKPOST_OUTBOUND_CONFIG=/usr/local/etc/blockpost-gateway/outbound.json \
-    BLOCKPOST_VAULT_DB=/var/db/blockpost-gateway/keys.sqlite \
-    BLOCKPOST_VAULT_SCOPE=blockpost-gateway-v1 \
-    BLOCKPOST_VAULT_KEY_FILE=/usr/local/etc/blockpost-gateway/vault.key \
-    /usr/local/bin/dotnet /usr/local/libexec/blockpost-gateway/BlockPost.Gateway.dll "$@"
-}
-gateway init
-gateway serve
+sysrc blockpost_gateway_enable=YES
+service blockpost_gateway start
+service blockpost_gateway status
+su -m blockpost -c '/usr/local/libexec/blockpost-gateway/run-gateway.sh direction status'
 ```
 
-Для этих команд нужен `sudo` либо доступный аналог для запуска от имени `blockpost`. Для автоматического запуска передайте эти же параметры локальной службе `rc.d`. Запускайте Gateway из каталога приложения `/usr/local/libexec/blockpost-gateway`. В FreeBSD ASP.NET отслеживает файлы в рабочем каталоге, и запуск из корня большого дерева может исчерпать общий лимит файловых дескрипторов. Каталог `/var/run/blockpost-gateway` создавайте перед запуском. Состояние остаётся в `/var/db/blockpost-gateway`.
+Проверьте HTTPS 403 на WSS-порту без клиентского сертификата, затем свежий CONNECT через каждый включённый транспорт. При наличии QUIC проверьте UDP отдельно. Для HTTPS-проверки используйте клиент, который поддерживает TLS 1.3, `SecP384r1MLKEM1024` и ML‑DSA‑87 и доверяет цепочке шлюза. [Проверка HTTPS](DEPLOY.md#gateway-probe)
 
-## Проверить обмен
-
-Выполните `gateway direction status`, затем проверьте CONNECT с разрешённым назначением и HTTPS-ответ `403` на порту WSS с клиента, который поддерживает TLS 1.3, группу `SecP384r1MLKEM1024`, сертификаты ML‑DSA‑87 и доверяет цепочке. В полном профиле Gateway для установления ключа комбинируются ML‑KEM‑1024 и эфемерный P‑384 ECDHE, а аутентификация узла требует ML‑DSA‑87 и отдельное сеансовое доказательство ECDSA P‑384. При `gateway direction incoming off` действующий входящий туннель должен сразу закрыться. Исходящее направление продолжит работать. Для знакомства откройте окна с IP или CIDR партнёров, затем сверьте и подтвердите отпечатки по общей инструкции. При переходе с прежнего профиля переиздайте транспортные сертификаты и выполните `gateway init pq` до запуска службы. [Проверка HTTPS](DEPLOY.md#gateway-probe) · [Обучение и CONNECT](DEPLOY.md#gateway-learning) · [Переход с прежнего профиля](DEPLOY.md#gateway-migration)
+Приложение и рантаймы находятся в `/usr/local/libexec/blockpost-gateway`, настройки — в `/usr/local/etc/blockpost-gateway`, состояние — в `/var/db/blockpost-gateway`. Скрипт службы создаёт `/var/run/blockpost-gateway` при старте и запускает приложение от имени `blockpost`.
