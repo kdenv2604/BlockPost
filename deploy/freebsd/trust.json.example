@@ -1,9 +1,1 @@
-[
-  {
-    "peerIdentity": "REPLACE_WITH_BLOCKPOST_PEER_IDENTITY",
-    "role": "gateway",
-    "name": "Example gateway",
-    "origins": [],
-    "tcpRoutes": ["local-service"]
-  }
-]
+[]
