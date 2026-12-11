@@ -73,16 +73,16 @@ jobs:
           install -m 0755 "$RUNNER_TEMP/BlockPost.Quic" "$stage/release/app/quic/linux-x64/BlockPost.Quic"
           cp -a deploy/gateway/. "$stage/release/deploy/gateway/"
           version=$(dotnet "$stage/release/app/BlockPost.Gateway.dll" --version)
-          archive="BlockPost-Gateway-Post-Quantum-$version-linux-x64.tar.gz"
+          archive="BlockPost-Quantum-Safe-Gateway-$version-linux-x64.tar.gz"
           tar -czf "$stage/feed/$archive" -C "$stage/release" app deploy
           (cd "$stage/feed" && sha256sum "$archive" > "$archive.sha256")
-          # Serve only the fixture built in this job. The installer still verifies its SHA-256.
+          # Serve only the fixture built in this job from the canonical release URL.
           cat >"$stage/bin/curl" <<'SH'
           #!/bin/sh
           set -eu
           while [ "$1" != --output ]; do shift; done
           [ "$#" -eq 3 ]
-          case "$3" in https://github.com/kdenv2604/BlockPost-Post-Quantum/releases/download/*) ;; *) exit 2 ;; esac
+          case "$3" in https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/download/*) ;; *) exit 2 ;; esac
           cp -- "$BLOCKPOST_TEST_FEED/${3##*/}" "$2"
           SH
           chmod 0755 "$stage/bin/curl"

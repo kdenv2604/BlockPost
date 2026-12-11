@@ -21,7 +21,7 @@ trap 'rm -rf -- "$work"' EXIT
 checks="$repo/checks/gateway-quickstart"
 python3 "$checks/package.py" "$version" "$build" "$work/assets" --platform linux-arm64
 
-asset="BlockPost-Gateway-Post-Quantum-$version-linux-arm64.tar.gz"
+asset="BlockPost-Quantum-Safe-Gateway-$version-linux-arm64.tar.gz"
 (
     cd "$work/assets"
     sha256sum --strict --check "$asset.sha256"
