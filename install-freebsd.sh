@@ -59,21 +59,12 @@ for path in "$app" "$config" "$state" "$runtime_dir" "$service"; do
 done
 
 if [ -z "$source_directory" ]; then
-    ASSUME_ALWAYS_YES=yes /usr/sbin/pkg install -y curl ca_root_nss sqlite3 icu krb5 libinotify libunwind
+    ASSUME_ALWAYS_YES=yes /usr/sbin/pkg install -y curl ca_root_nss icu krb5 libinotify libunwind
     if ! (release_require_openssl) >/dev/null 2>&1; then
         ASSUME_ALWAYS_YES=yes /usr/sbin/pkg install -y openssl
     fi
 fi
 release_require_openssl
-sqlite=$(realpath /usr/local/lib/libsqlite3.so.0) || fail 'install the SQLite shared library with pkg'
-printf '%s\n' "$sqlite" | LC_ALL=C grep -Eq '^/usr/local/lib/[A-Za-z0-9._/-]+$' ||
-    fail 'unexpected SQLite library path'
-[ -f "$sqlite" ] || fail 'SQLite library is missing'
-/usr/local/bin/sqlite3 -batch ':memory:' 'select sqlite_version();' |
-    awk -F. 'NF == 3 && ($1 > 3 || ($1 == 3 && ($2 > 54 || ($2 == 54 && $3 >= 1)))) { supported=1 }
-             END { exit !supported }' || fail 'SQLite 3.54.1 or later is required'
-/usr/local/bin/sqlite3 -batch ':memory:' 'pragma compile_options;' |
-    grep -Eq '^THREADSAFE=[12]$' || fail 'SQLite was built without mutex support'
 
 stage=$(mktemp -d /usr/local/libexec/.blockpost-freebsd.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
@@ -110,7 +101,7 @@ tar -xf "$stage/$archive" -C "$release" --no-same-owner --no-same-permissions
     fail 'the archive does not contain the native gateway'
 freebsd="$release/deploy/freebsd"
 for file in install-runtime.sh blockpost_gateway run-gateway.sh exchange.json.example trust.json.example \
-    direct.json.example outbound.json.example; do
+    direct.json.example outbound.json.example libsqlite3.so.0; do
     [ -f "$freebsd/$file" ] || fail "the archive is missing $file"
 done
 if [ -n "$source_directory" ]; then
@@ -132,16 +123,15 @@ fi
 [ "$(id -u blockpost)" -ne 0 ] && [ "$(id -gn blockpost)" = blockpost ] ||
     fail 'existing blockpost account does not match the service'
 
-sed 's#"/usr/local/lib/libsqlite3.so.0"#"'"$sqlite"'"#' \
-    "$freebsd/exchange.json.example" > "$stage/exchange.json"
-grep -Fq '"sqliteLibrary": "'"$sqlite"'"' "$stage/exchange.json" || fail 'unexpected SQLite setting'
+grep -Fq '"sqliteLibrary": "'"$app"'/libsqlite3.so.0"' "$freebsd/exchange.json.example" ||
+    fail 'unexpected SQLite setting'
 mkdir "$config" "$state" "$runtime_dir"
 chgrp blockpost "$config"
 chmod 0750 "$config"
 chown blockpost:blockpost "$state" "$runtime_dir"
 chmod 0700 "$state"
 chmod 0750 "$runtime_dir"
-install -m 0640 -o root -g blockpost "$stage/exchange.json" "$config/exchange.json"
+install -m 0640 -o root -g blockpost "$freebsd/exchange.json.example" "$config/exchange.json"
 install -m 0400 -o blockpost -g blockpost "$freebsd/trust.json.example" "$config/trust.json"
 for file in direct.json.example outbound.json.example; do
     install -m 0640 -o root -g blockpost "$freebsd/$file" "$config/$file"
@@ -149,6 +139,7 @@ done
 
 (umask 077; openssl rand -out "$stage/vault.key" 32)
 install -m 0400 -o blockpost -g blockpost "$stage/vault.key" "$config/vault.key"
+install -m 0644 "$freebsd/libsqlite3.so.0" "$release/app/libsqlite3.so.0"
 install -m 0755 "$freebsd/run-gateway.sh" "$release/app/run-gateway.sh"
 mv "$release/app" "$app"
 su -m blockpost -c "$app/run-gateway.sh init"

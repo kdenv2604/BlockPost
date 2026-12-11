@@ -21,4 +21,4 @@ sh deploy/freebsd/install-runtime.sh /usr/local/libexec/blockpost-dotnet-10.0.16
     --from-directory /path/to/archives
 ```
 
-При ручной установке рантаймов установите зависимости через `pkg install icu krb5 libinotify libunwind`. Установщик BlockPost также подготавливает SQLite и средства проверки подписи. [Установка BlockPost](../../docs/FREEBSD.md)
+При ручной установке рантаймов установите зависимости через `pkg install icu krb5 libinotify libunwind`. SQLite входит в архив BlockPost и устанавливается рядом со шлюзом. [Установка BlockPost](../../docs/FREEBSD.md)

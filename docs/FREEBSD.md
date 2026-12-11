@@ -16,7 +16,9 @@ sh install-freebsd.sh 4.0.0
 
 Скрипт определит архитектуру, установит зависимости через `pkg`, проверит обе подписи `SHA384SUMS` и SHA‑384 архива BlockPost. Затем скачает .NET и ASP.NET Core 10.0.16 для выбранной платформы, сверит закреплённые SHA‑256 и установит рантаймы рядом со шлюзом. [Архивы BlockPost](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) · [Рантаймы .NET](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 
-Для установки без доступа к GitHub передайте каталог с нужным архивом BlockPost, `SHA384SUMS`, обеими подписями и архивами рантаймов. Зависимости `pkg` в этом режиме должны быть установлены заранее. Нужны SQLite 3.54.1 или новее с мьютексами, ICU, MIT Kerberos, libinotify, libunwind и OpenSSL 3.5 или новее для проверки подписей. [Имена файлов рантаймов](../deploy/freebsd/RUNTIME.md)
+В архив входит нативная SQLite 3.55.0 с мьютексами. Установщик размещает её рядом со шлюзом. [Происхождение SQLite](../deploy/freebsd/SQLITE.md)
+
+Для установки без доступа к GitHub передайте каталог с нужным архивом BlockPost, `SHA384SUMS`, обеими подписями и архивами рантаймов. ICU, MIT Kerberos, libinotify, libunwind и OpenSSL 3.5 или новее должны быть установлены заранее. [Имена файлов рантаймов](../deploy/freebsd/RUNTIME.md)
 
 ```sh
 sh install-freebsd.sh 4.0.0 --from-directory /path/to/archives

@@ -3,7 +3,7 @@
   "testHttpPort": null,
   "allowedPeerIp": null,
   "databaseFile": "/var/db/blockpost-gateway/exchange.sqlite",
-  "sqliteLibrary": "/usr/local/lib/libsqlite3.so.0",
+  "sqliteLibrary": "/usr/local/libexec/blockpost-gateway/libsqlite3.so.0",
   "trustFile": "/usr/local/etc/blockpost-gateway/trust.json",
   "maximumEnvelopeBytes": 4096,
   "maximumBodyBytes": 1024,
