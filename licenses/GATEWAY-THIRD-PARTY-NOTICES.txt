@@ -1,0 +1,29 @@
+BlockPost Quantum-Safe Gateway 4.0.0 — Third-party notices
+
+RU-SAR TpmExchange
+Copyright 2026 the RU-SAR contributors.
+BlockPost adapts code from Jose.cs, Wire.cs, and Sqlite.cs under the
+Apache License, Version 2.0. See APACHE-2.0.txt.
+https://github.com/kdenv2604/RU-SAR
+
+OpenSSL 4.1.1
+The native BlockPost.Quic helper statically links OpenSSL. Its Apache 2.0
+license and copyright notices are included in OpenSSL/4.1.1/LICENSE.txt.
+https://github.com/openssl/openssl/tree/openssl-4.1.1
+
+Bundled .NET packages
+Microsoft.Extensions.Hosting.WindowsServices 10.0.16 and
+System.ServiceProcess.ServiceController 10.0.16 are licensed under MIT.
+Their license and notices are included under dotnet/10.0.16.
+
+SQLite
+FreeBSD packages include SQLite 3.55.0, built from the public-domain SQLite
+amalgamation with SQLITE_THREADSAFE=1. See SQLITE.md for the bundled build
+information. Other packages use a host-provided SQLite library.
+https://sqlite.org/copyright.html
+
+.NET and ASP.NET Core runtimes
+The runtimes are installed separately. Their distributions include their own
+LICENSE and ThirdPartyNotices files.
+https://github.com/dotnet/runtime
+https://github.com/dotnet/aspnetcore

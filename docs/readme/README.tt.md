@@ -29,7 +29,9 @@ QUIC һәм туры TLS/TCP өчен тышкы ALPN — `blockpost-inner-strea
 
 ## Җыю һәм урнаштыру
 
-[4.0.0 чыгарылышында](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) Windows, Linux һәм macOS өчен x64 һәм ARM64, FreeBSD өчен i386 һәм x64 пакетлары бар. FreeBSD ARM64 пакеты әле тикшерелә. [FreeBSD системасына урнаштыру](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Шлюзга .NET һәм ASP.NET Core Runtime 10.0.16 яки яңарак версия, мьютексларны хуплаучы SQLite 3.54.1 яки яңарак версия һәм төен архитектурасына туры килгән ярдәмче программа кирәк.
+[4.0.0 чыгарылышында](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) Windows, Linux һәм macOS өчен x64 һәм ARM64, FreeBSD өчен i386, x64 һәм ARM64 пакетлары бар. [FreeBSD системасына урнаштыру](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Шлюзга .NET һәм ASP.NET Core Runtime 10.0.16 яки яңарак версия, мьютексларны хуплаучы SQLite 3.54.1 яки яңарак версия һәм төен архитектурасына туры килгән ярдәмче программа кирәк.
+
+FreeBSD системасында архитектураны `uname -m` командасы белән ачыклагыз һәм тиешле пакетны чыгарылышның урнаштыру скрипты белән урнаштырыгыз. ARM64 системасында TCP җибәрү буферының система көйләвен саклагыз. FreeBSD 15.1 ARM64 сынавында буфер күләме 49 032 байт булды. [.NET һәм ASP.NET Core 10.0.16 башкару мохитләре](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 
 Шлюзны .NET SDK 10.0.405 яки яңарак версиясе белән `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true` әмере аша җыегыз. Ярдәмче программа беркетелгән OpenSSL 4.1.1 версиясенә статик рәвештә тоташтырыла. Шлюз ябык ачкычларны SQLite эчендә AES-256-GCM белән шифрлап саклый. Шифрны ачу ачкычы аерым саклана. [Ярдәмче программаны җыю](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 

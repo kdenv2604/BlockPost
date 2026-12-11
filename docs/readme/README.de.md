@@ -29,7 +29,9 @@ Aktualisieren Sie beim Wechsel zu 4.0.0 beide Gegenstellen, stellen Sie die Tran
 
 ## Kompilieren und installieren
 
-[Version 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) bietet Pakete für Windows, Linux und macOS auf x64 und ARM64 sowie für FreeBSD i386 und x64. Das Paket für FreeBSD ARM64 wird noch geprüft. [Installation unter FreeBSD](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Der Gateway benötigt .NET und ASP.NET Core Runtime 10.0.16 oder neuer, SQLite 3.54.1 oder neuer mit Mutex-Unterstützung und das native Hilfsprogramm für die jeweilige Architektur.
+[Version 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) bietet Pakete für Windows, Linux und macOS auf x64 und ARM64 sowie für FreeBSD i386, x64 und ARM64. [Installation unter FreeBSD](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Der Gateway benötigt .NET und ASP.NET Core Runtime 10.0.16 oder neuer, SQLite 3.54.1 oder neuer mit Mutex-Unterstützung und das native Hilfsprogramm für die jeweilige Architektur.
+
+Ermitteln Sie unter FreeBSD die Architektur mit `uname -m` und verwenden Sie das passende Paket mit dem Installationsskript. Behalten Sie unter ARM64 die Systemeinstellung für den TCP-Sendepuffer bei. Im Test unter FreeBSD 15.1 ARM64 betrug sie 49.032 Byte. [.NET- und ASP.NET-Core-Laufzeiten 10.0.16](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 
 Erstellen Sie den Gateway mit dem .NET SDK 10.0.405 oder neuer und `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Das native Hilfsprogramm bindet die festgelegte Version OpenSSL 4.1.1 statisch ein. Der Gateway speichert private Schlüssel in mit AES-256-GCM verschlüsselten SQLite-Einträgen. Der Schlüssel zur Entschlüsselung bleibt separat. [Natives Hilfsprogramm kompilieren](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 

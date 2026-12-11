@@ -1,5 +1,7 @@
 BlockPost — Third-party notices
 
+For the Gateway 4.0.0 release notices, see GATEWAY-THIRD-PARTY-NOTICES.txt.
+
 RU-SAR
 Copyright 2026 the RU-SAR contributors.
 
@@ -60,7 +62,8 @@ https://www.nuget.org/packages/Microsoft.Extensions.Hosting.WindowsServices/10.0
 https://www.nuget.org/packages/System.ServiceProcess.ServiceController/10.0.16
 
 Host dependencies
-SQLite is used as a host-provided native library and is in the public domain.
+SQLite is in the public domain. Gateway 4.0.0 FreeBSD packages include SQLite
+3.55.0. Other Gateway platforms use a host-provided SQLite library.
 The .NET and ASP.NET Core runtime distributions have their own LICENSE and
 ThirdPartyNotices files that apply when distributing those runtimes.
 The example deployment uses a host installation of systemd.
