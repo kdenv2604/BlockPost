@@ -9,7 +9,92 @@
 #include <sys/time.h>
 #endif
 
-enum { BP_QUIC_BUFFER_SIZE = 16384, BP_QUIC_SHARED_POLL_MS = 50 };
+enum {
+    BP_QUIC_BUFFER_SIZE = 16384,
+    BP_QUIC_SHARED_POLL_MS = 50,
+    BP_QUIC_SILENCE_MS = 8500
+};
+
+struct quic_liveness {
+    CRYPTO_RWLOCK *lock;
+    uint64_t last_frame_ms;
+};
+
+static int liveness_index = -1;
+
+static void free_liveness(void *parent, void *value, CRYPTO_EX_DATA *data,
+                          int index, long argument, void *pointer)
+{
+    (void)parent;
+    (void)data;
+    (void)index;
+    (void)argument;
+    (void)pointer;
+    struct quic_liveness *liveness = value;
+    if (liveness != NULL) {
+        CRYPTO_THREAD_lock_free(liveness->lock);
+        OPENSSL_free(liveness);
+    }
+}
+
+static void new_liveness(void *parent, void *value, CRYPTO_EX_DATA *data,
+                         int index, long argument, void *pointer)
+{
+    (void)value;
+    struct quic_liveness *liveness = OPENSSL_zalloc(sizeof(*liveness));
+    if (liveness == NULL)
+        return;
+    liveness->lock = CRYPTO_THREAD_lock_new();
+    if (liveness->lock == NULL || !CRYPTO_set_ex_data(data, index, liveness))
+        free_liveness(parent, liveness, data, index, argument, pointer);
+}
+
+static void observe_quic_frame(int sent, int version, int type, const void *bytes,
+                               size_t length, SSL *connection, void *argument)
+{
+    (void)version;
+    (void)bytes;
+    (void)length;
+    (void)argument;
+    // OpenSSL вызывает этот callback после проверки кадра. Сырые UDP-датаграммы
+    // и исходящие ретрансляции не продлевают жизнь туннеля.
+    if (sent || (type != SSL3_RT_QUIC_FRAME_FULL && type != SSL3_RT_QUIC_FRAME_HEADER))
+        return;
+    struct quic_liveness *liveness = SSL_get_ex_data(connection, liveness_index);
+    const uint64_t now = bp_net_now_ms();
+    if (liveness != NULL && now != UINT64_MAX)
+        (void)CRYPTO_atomic_store(&liveness->last_frame_ms, now, liveness->lock);
+}
+
+static void observe_quic_handshake(const SSL *connection, int event, int result)
+{
+    (void)result;
+    // В OpenSSL 4.1.1 входящий QUIC-канал не наследует callback кадров из SSL_CTX.
+    // Регистрируем его на соединении из callback рукопожатия под блокировкой OpenSSL.
+    if ((event & SSL_CB_HANDSHAKE_DONE) != 0 && SSL_is_quic(connection))
+        SSL_set_msg_callback((SSL *)connection, observe_quic_frame);
+}
+
+int bp_quic_enable_liveness(SSL_CTX *context)
+{
+    // Регистрируем состояние до создания SSL и запуска потоков слушателя.
+    // Состояние живёт столько же, сколько соответствующий объект SSL.
+    if (liveness_index < 0)
+        liveness_index = SSL_get_ex_new_index(0, NULL, new_liveness, NULL, free_liveness);
+    if (liveness_index < 0)
+        return 0;
+    SSL_CTX_set_info_callback(context, observe_quic_handshake);
+    return 1;
+}
+
+static uint64_t silence_deadline(struct quic_liveness *liveness)
+{
+    uint64_t last_frame = 0;
+    if (!CRYPTO_atomic_load(&liveness->last_frame_ms, &last_frame, liveness->lock)
+        || last_frame == 0 || last_frame >= UINT64_MAX - BP_QUIC_SILENCE_MS)
+        return 0;
+    return last_frame + BP_QUIC_SILENCE_MS;
+}
 
 struct quic_buffer {
     unsigned char bytes[BP_QUIC_BUFFER_SIZE];
@@ -227,8 +312,7 @@ static int pull_stream(SSL *stream, struct quic_buffer *buffer, int *progress)
     return 1;
 }
 
-static enum bp_net_result finish_connection(SSL *connection, bp_socket udp,
-                                             int shared_udp, int *native_error)
+enum bp_net_result bp_quic_finish_connection(SSL *connection, bp_socket udp, int *native_error)
 {
     const uint64_t deadline = bp_net_deadline_after(BP_QUIC_HANDSHAKE_MS);
     for (;;) {
@@ -238,8 +322,8 @@ static enum bp_net_result finish_connection(SSL *connection, bp_socket udp,
             return BP_NET_OK;
         if (closed < 0 && !interruptible(SSL_get_error(connection, closed)))
             return BP_NET_FAILED;
-        if (bp_quic_wait(connection, udp, BP_NET_INVALID_SOCKET, 0, deadline,
-                         shared_udp, native_error) != BP_NET_OK)
+        if (bp_quic_wait(connection, udp, BP_NET_INVALID_SOCKET, 0, deadline, 0,
+                         native_error) != BP_NET_OK)
             return BP_NET_FAILED;
     }
 }
@@ -249,6 +333,12 @@ enum bp_net_result bp_quic_relay(SSL *connection, SSL *stream, bp_socket udp, bp
                                  int (*close_output)(void *), void *output_context,
                                  int *native_error)
 {
+    struct quic_liveness *liveness = SSL_get_ex_data(connection, liveness_index);
+    const uint64_t started = bp_net_now_ms();
+    // Успешное рукопожатие подтверждает живого соседа до первого кадра relay.
+    if (liveness == NULL || started == UINT64_MAX
+        || !CRYPTO_atomic_store(&liveness->last_frame_ms, started, liveness->lock))
+        return BP_NET_FAILED;
     struct quic_buffer outgoing = {0};
     struct quic_buffer incoming = {0};
     int output_closed = 0;
@@ -257,6 +347,9 @@ enum bp_net_result bp_quic_relay(SSL *connection, SSL *stream, bp_socket udp, bp
 
     for (;;) {
         if (is_stopping != NULL && is_stopping(stop_context))
+            break;
+        const uint64_t deadline = silence_deadline(liveness);
+        if (bp_net_now_ms() >= deadline)
             break;
         int progress = 0;
         if (!push_local(local, &incoming, &progress, native_error)
@@ -279,7 +372,7 @@ enum bp_net_result bp_quic_relay(SSL *connection, SSL *stream, bp_socket udp, bp
             progress = 1;
         }
         if (output_closed && stream_concluded) {
-            state = finish_connection(connection, udp, shared_udp, native_error);
+            state = BP_NET_OK;
             break;
         }
         if (progress)
@@ -289,8 +382,12 @@ enum bp_net_result bp_quic_relay(SSL *connection, SSL *stream, bp_socket udp, bp
             interests |= BP_NET_READ;
         if (incoming.length != 0)
             interests |= BP_NET_WRITE;
-        if (bp_quic_wait(connection, udp, local, interests, BP_NET_WAIT_FOREVER,
-                         shared_udp, native_error) != BP_NET_OK)
+        // Штатный PING следует из idle timeout в 9 с. Здесь отсчёт ведётся только
+        // от входящего кадра и оставляет полсекунды на закрытие локального транспорта.
+        const enum bp_net_result waited = bp_quic_wait(connection, udp, local, interests, deadline,
+                                                      shared_udp, native_error);
+        if (waited != BP_NET_OK && (waited != BP_NET_UNAVAILABLE
+            || bp_net_now_ms() >= silence_deadline(liveness)))
             break;
     }
     OPENSSL_cleanse(&outgoing, sizeof(outgoing));

@@ -1,6 +1,6 @@
 # BlockPost Gateway на Windows Server
 
-Используйте Windows Server 2022 или новее на x64 либо Windows 11 с ASP.NET Core Runtime 10. Установите нативную SQLite версии 3.37 или новее с поддержкой мьютексов. Выберите Gateway, помощник и SQLite для архитектуры процесса. Нативный `BlockPost.Quic.exe` принимает WSS, TLS/TCP и QUIC по TLS 1.3 с ML‑KEM‑1024 и ML‑DSA‑87 и передаёт потоки Gateway через закрытые локальные Unix-сокеты. Gateway также может принимать локальный CONNECT для выбранных приложений.
+Используйте Windows Server 2022 или новее на x64 либо Windows 11 с .NET и ASP.NET Core Runtime 10.0.16 или новее. Более старый runtime не подходит: собранный Gateway требует минимум 10.0.16. Установите нативную SQLite версии 3.54.1 или новее с поддержкой мьютексов. Выберите Gateway, помощник и SQLite для архитектуры процесса. Нативный `BlockPost.Quic.exe` принимает WSS, TLS/TCP и QUIC по TLS 1.3 с двойным гибридным профилем: ML‑KEM‑1024 + эфемерный P‑384 ECDHE для установления ключа, ML‑DSA‑87 + сеансовое доказательство ECDSA P‑384 для аутентификации. Потоки передаются Gateway через закрытые локальные Unix-сокеты. Gateway также может принимать локальный CONNECT для выбранных приложений.
 
 ## Установить файлы и задать права
 
@@ -60,7 +60,7 @@ Get-Service -Name $service
 
 Параметр `wssAddress` задаётся в `direct.json`. Отдельный `listeners.json` можно оставить для WSS при прежней структуре конфигурации. Для установки только с WSS оставьте `wssAddress` в `direct.json` либо используйте `listeners.json`. Для исходящих туннелей добавьте `BLOCKPOST_OUTBOUND_CONFIG` с абсолютным путём. Помощник по умолчанию берётся из `app\quic\BlockPost.Quic.exe`. [Общий пример CONNECT](../deploy/gateway/outbound.json.example)
 
-В Windows Firewall откройте нужные порты для адресов партнёров. В примерах используются TCP 443 для WSS, UDP 443 для QUIC и TCP 8444 для прямого TLS/TCP. Клиент с поддержкой ML‑KEM‑1024 и ML‑DSA‑87 в TLS и доверием к цепочке увидит фирменный ответ `403` на порту WSS. При перезапуске службы настройки направлений сохраняются. Команды `direction incoming|outgoing on|off` выполняйте локально в PowerShell с повышенными правами. [Проверка HTTPS](DEPLOY.md#gateway-probe)
+В Windows Firewall откройте нужные порты для адресов партнёров. В примерах используются TCP 443 для WSS, UDP 443 для QUIC и TCP 8444 для прямого TLS/TCP. Клиент с поддержкой TLS 1.3, `SecP384r1MLKEM1024`, сертификатов ML‑DSA‑87 и доверием к цепочке увидит фирменный ответ `403` на порту WSS. Полный двойной гибридный профиль также требует сеансовое доказательство ECDSA P‑384 внутри аутентифицированного канала. При перезапуске службы настройки направлений сохраняются. Команды `direction incoming|outgoing on|off` выполняйте локально в PowerShell с повышенными правами. [Проверка HTTPS](DEPLOY.md#gateway-probe)
 
 Для 64 одновременных входящих туннелей задайте `"maximumConcurrentTunnels": 64` в `C:\ProgramData\BlockPost\config\exchange.json`. Выполните `Restart-Service -Name BlockPostGateway`, затем `Get-Service -Name BlockPostGateway`. [Лимиты и проверка нагрузки](DEPLOY.md#gateway-capacity)
 

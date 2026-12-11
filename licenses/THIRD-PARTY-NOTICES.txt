@@ -51,13 +51,13 @@ in tools/blockpost-tls/openssl-source.json.
 https://github.com/openssl/openssl/tree/openssl-4.1.1
 
 Bundled .NET packages
-Gateway builds include Microsoft.Extensions.Hosting.WindowsServices 10.0.14
-and its dependency System.ServiceProcess.ServiceController 10.0.14.
+Gateway builds include Microsoft.Extensions.Hosting.WindowsServices 10.0.16
+and its dependency System.ServiceProcess.ServiceController 10.0.16.
 Both packages are licensed under MIT. The original license and notices are
-included under dotnet/10.0.14.
+included under dotnet/10.0.16.
 
-https://www.nuget.org/packages/Microsoft.Extensions.Hosting.WindowsServices/10.0.14
-https://www.nuget.org/packages/System.ServiceProcess.ServiceController/10.0.14
+https://www.nuget.org/packages/Microsoft.Extensions.Hosting.WindowsServices/10.0.16
+https://www.nuget.org/packages/System.ServiceProcess.ServiceController/10.0.16
 
 Host dependencies
 SQLite is used as a host-provided native library and is in the public domain.

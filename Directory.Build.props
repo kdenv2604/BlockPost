@@ -2,5 +2,17 @@
   <PropertyGroup>
     <Version>1.4.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- Минимальная версия runtime фиксирует нижнюю границу, ниже которой шлюз не запускается. -->
+    <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
+    <TargetLatestRuntimePatch>true</TargetLatestRuntimePatch>
   </PropertyGroup>
+
+  <Target Name="RequirePatchedNetRuntime" BeforeTargets="PrepareForBuild;Publish"
+          Condition="$([MSBuild]::VersionLessThan('$(RuntimeFrameworkVersion)', '10.0.16'))">
+    <Error Text="BlockPost requires .NET and ASP.NET Core runtime 10.0.16 or later; earlier patches contain known security vulnerabilities." />
+  </Target>
+  <Target Name="RequirePatchedNetSdk" BeforeTargets="PrepareForBuild;Publish"
+          Condition="$([MSBuild]::VersionLessThan('$(NETCoreSdkVersion)', '10.0.405'))">
+    <Error Text="BlockPost must be built with .NET SDK 10.0.405 or later because the NuGet client in earlier SDK patches has a published security advisory." />
+  </Target>
 </Project>

@@ -114,24 +114,38 @@ internal sealed class GatewayOutboundService(GatewayOutboundSettings settings, s
                 if (peerLease is null)
                     throw new AuthenticationException("Удостоверение партнёра отозвано или устарело.");
                 using var revoked = peerLease.Token.Register(handshake.Cancel);
-                if (window is not null)
+                try
                 {
-                    // При первом контакте приложение не получает CONNECT 200. Обе стороны
-                    // сохраняют кандидата, затем оператор сверяет и подтверждает отпечатки.
-                    await GatewaySecureTunnel.RequestLearningAsync(secure.Stream, route.Route, handshake.Token);
-                    await GatewaySecureTunnel.FinishLearningAsync(secure, timeout, handshake.Token);
-                    if (learning.TryStage(window.Epoch, "outgoing", binding, route.Route, secure.PreferredPeerIdentity) !=
-                        GatewayLearningAdmission.Pending)
-                        throw new AuthenticationException("Кандидат не принят в текущем окне знакомства.");
+                    if (window is not null)
+                    {
+                        // При первом контакте приложение не получает CONNECT 200. Обе стороны
+                        // сохраняют кандидата, затем оператор сверяет и подтверждает отпечатки.
+                        await GatewaySecureTunnel.RequestLearningAsync(secure.Stream, route.Route, handshake.Token);
+                        await GatewaySecureTunnel.FinishLearningAsync(secure, timeout, handshake.Token);
+                        if (learning.TryStage(window.Epoch, "outgoing", binding, route.Route, secure.PreferredPeerIdentity) !=
+                            GatewayLearningAdmission.Pending)
+                            throw new AuthenticationException("Кандидат не принят в текущем окне знакомства.");
+                        if (carrier.IsWss)
+                            await secure.CloseWssAsync(timeout, peerLease.Token);
+                        await carrier.CompleteAsync(timeout, peerLease.Token);
+                        await WriteErrorAsync(stream, Forbidden, stopping);
+                        return;
+                    }
+                    await GatewaySecureTunnel.RequestRouteAsync(secure.Stream, route.Route, handshake.Token);
+                    await ConfirmAsync(handshake.Token);
+                    handshake.CancelAfter(Timeout.InfiniteTimeSpan);
+                    await GatewaySecureTunnel.RelayAsync(secure, local, timeout, peerLease.Token);
+                    if (carrier.IsWss)
+                        await secure.CloseWssAsync(timeout, peerLease.Token);
                     await carrier.CompleteAsync(timeout, peerLease.Token);
-                    await WriteErrorAsync(stream, Forbidden, stopping);
-                    return;
                 }
-                await GatewaySecureTunnel.RequestRouteAsync(secure.Stream, route.Route, handshake.Token);
-                await ConfirmAsync(handshake.Token);
-                handshake.CancelAfter(Timeout.InfiniteTimeSpan);
-                await GatewaySecureTunnel.RelayAsync(secure, local, timeout, peerLease.Token);
-                await carrier.CompleteAsync(timeout, peerLease.Token);
+                finally
+                {
+                    // WSS не владеет трубой внешнего помощника. При отмене закрываем
+                    // её до DisposeAsync внутреннего канала, который ждёт чтение из трубы.
+                    if (peerLease.Token.IsCancellationRequested)
+                        carrier.AbortWssTransport();
+                }
             }
             catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error))
             {

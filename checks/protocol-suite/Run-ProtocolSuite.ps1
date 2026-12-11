@@ -12,7 +12,7 @@ if (!$SqliteLibrary -and $IsWindows) {
     $SqliteLibrary = Join-Path ([Environment]::SystemDirectory) 'winsqlite3.dll'
 }
 if (!$SqliteLibrary -or !(Test-Path -LiteralPath $SqliteLibrary -PathType Leaf)) {
-    throw 'Укажите абсолютный путь к SQLite 3.37 или новее через -SqliteLibrary.'
+    throw 'Укажите абсолютный путь к SQLite 3.54.1 или новее через -SqliteLibrary.'
 }
 $SqliteLibrary = (Resolve-Path -LiteralPath $SqliteLibrary).Path
 $project = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

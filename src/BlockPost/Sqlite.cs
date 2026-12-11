@@ -28,8 +28,8 @@ internal sealed class Sqlite : IDisposable
         nint library = NativeLibrary.Load(path);
         NativeLibrary.SetDllImportResolver(typeof(Sqlite).Assembly,
             (name, _, _) => name == Native.LibraryName ? library : 0);
-        if (Native.sqlite3_libversion_number() < 3037000 || Native.sqlite3_threadsafe() == 0)
-            throw new InvalidOperationException("SQLite 3.37+ with mutex support is required.");
+        if (Native.sqlite3_libversion_number() < 3054001 || Native.sqlite3_threadsafe() == 0)
+            throw new InvalidOperationException("SQLite 3.54.1+ with mutex support is required.");
     }
 
     public static Sqlite Open(string path, bool create)

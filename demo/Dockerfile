@@ -1,4 +1,4 @@
-FROM golang:1.27.4-bookworm AS transport
+FROM golang:1.27.5-bookworm AS transport
 WORKDIR /src
 COPY tools/BlockPost.Quic/ ./
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /BlockPost.Quic .

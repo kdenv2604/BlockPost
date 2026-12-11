@@ -8,7 +8,7 @@ BlockPost, mevcut TCP hizmetlerini güvenilen düğümler arasında hızla şifr
 
 ## 4.0.0 protokolü
 
-Dış ve iç bağlantılar TLS 1.3, `TLS_AES_256_GCM_SHA384`, hibrit `SecP384r1MLKEM1024` grubu (ML-KEM-1024 ve geçici P-384 ECDHE) ve ML-DSA-87 sertifikaları kullanır. Her el sıkışması yeni trafik anahtarları üretir. Oturum sürdürme, oturum biletleri ve 0-RTT kapalıdır. Profil RSA, P-256 ve önceki protokol sürümlerini reddeder.
+4.0.0 profili bilinçli olarak **çift hibrittir**: anahtar kurulumu `SecP384r1MLKEM1024` içinde ML-KEM-1024 ile geçici P-384 ECDHE'yi birleştirir; eş kimlik doğrulaması ise hem karşılıklı TLS'de ML-DSA-87'yi hem de oturuma bağlı ayrı bir ECDSA P-384 kanıtını gerektirir. Dış ve iç bağlantılar TLS 1.3 ve tek şifre takımı `TLS_AES_256_GCM_SHA384` kullanır. Her el sıkışması yeni trafik anahtarları üretir. Oturum sürdürme, oturum biletleri ve 0-RTT kapalıdır. Profil RSA, P-256 ve önceki protokol sürümlerini reddeder.
 
 QUIC ve doğrudan TLS/TCP bağlantılarında dış ALPN `blockpost-inner-stream/3` değerini alır. WSS, `http/1.1` ALPN’sini kullanır ve HTTP/1.1 WebSocket yükseltmesi içeren `GET /blockpost/v1/tunnel` isteğini tam olarak `Sec-WebSocket-Protocol: blockpost-inner-stream-v3` başlığıyla kabul eder. Diğer istekler TLS başarıyla kurulduktan sonra **BlockPost · 403 Forbidden** sayfasını alır. Üç taşıma yönteminin iç ALPN değeri `blockpost-inner/4` olarak belirlenmiştir.
 
@@ -29,9 +29,9 @@ Gelen ve giden bağlantılar ayrı kimlikler ve kök anahtarlar kullanır. Sabit
 
 ## Derleme ve kurulum
 
-4.0.0 sürümünün yayın öncesi doğrulaması sürüyor. Windows x64 ve ARM64, Linux x64 ve ARM64, FreeBSD i386, x64 ve ARM64 ve macOS x64 ve ARM64 için ayrı paketler planlanıyor. Her paket kendi hedef platformunda doğrulanır. Gateway için ASP.NET Core Runtime 10, mutex desteği olan SQLite 3.37 veya üzeri ve ana makine mimarisine uygun yerel yardımcı program gerekir.
+4.0.0 sürümünün yayın öncesi doğrulaması sürüyor. Windows x64 ve ARM64, Linux x64 ve ARM64, FreeBSD i386, x64 ve ARM64 ve macOS x64 ve ARM64 için ayrı paketler planlanıyor. Her paket kendi hedef platformunda doğrulanır. Gateway için .NET ve ASP.NET Core Runtime 10.0.16 veya üzeri, mutex desteği olan SQLite 3.54.1 veya üzeri ve ana makine mimarisine uygun yerel yardımcı program gerekir.
 
-Gateway’i .NET 10 SDK ile `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true` komutuyla derleyin. Yerel yardımcı program, sabitlenmiş OpenSSL 4.1.1 sürümüne statik olarak bağlanır. Ağ geçidi özel anahtarlarını SQLite içinde AES-256-GCM ile şifrelenmiş kayıtlarda saklar. Şifreyi açan anahtar ayrı tutulur. [Yerel yardımcı programı derleme](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
+Gateway’i .NET SDK 10.0.405 veya üzeriyle `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true` komutuyla derleyin. Yerel yardımcı program, sabitlenmiş OpenSSL 4.1.1 sürümüne statik olarak bağlanır. Ağ geçidi özel anahtarlarını SQLite içinde AES-256-GCM ile şifrelenmiş kayıtlarda saklar. Şifreyi açan anahtar ayrı tutulur. [Yerel yardımcı programı derleme](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
 [Kurulum kılavuzu](../DEPLOY.md) · [64 eşzamanlı tünele kadar kapasiteyi yapılandırma](../DEPLOY.md#gateway-capacity)
 

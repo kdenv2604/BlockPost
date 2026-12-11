@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Preserve official .NET license files byte for byte.
+licenses/dotnet/10.0.16/*.txt -text -whitespace

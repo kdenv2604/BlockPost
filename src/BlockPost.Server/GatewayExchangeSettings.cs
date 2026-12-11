@@ -26,6 +26,9 @@ internal sealed record GatewayExchangeSettings(
     int MaximumPendingHandshakes = 16,
     int MaximumPendingHandshakesPerIp = 2)
 {
+    public int IdentityRotationAfterDays { get; init; } = 14;
+    public int IdentityLifetimeDays { get; init; } = 21;
+
     public static GatewayExchangeSettings Load(string path)
     {
         if (!Path.IsPathFullyQualified(path))
@@ -60,6 +63,9 @@ internal sealed record GatewayExchangeSettings(
             settings.MaximumPendingHandshakes is < 1 or > 1024 ||
             settings.MaximumPendingHandshakesPerIp < 1 ||
             settings.MaximumPendingHandshakesPerIp > settings.MaximumPendingHandshakes ||
+            settings.IdentityRotationAfterDays is < 1 or > 365 ||
+            settings.IdentityLifetimeDays is < 2 or > 366 ||
+            settings.IdentityRotationAfterDays >= settings.IdentityLifetimeDays ||
             settings.MaximumTunnelHandshakeBytes is < 2048 or > 65536 ||
             settings.Pull is { } pull && (settings.MaximumEnvelopeBytes < PullBodyLimits.RequiredEnvelopeBytes ||
                 pull.MaximumSpoolBytes is <= 0 ||

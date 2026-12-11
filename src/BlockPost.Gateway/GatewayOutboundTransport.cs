@@ -67,10 +67,11 @@ internal static class GatewayOutboundTransport
         var stream = await OpenCarrierAsync(endpoint, quicHelper, command, clientIdentity, token);
         try
         {
-            var socket = endpoint.Scheme == "wss"
+            bool isWss = endpoint.Scheme == "wss";
+            var socket = isWss
                 ? await UpgradeWebSocketAsync(endpoint, stream, token)
                 : CreateStreamWebSocket(stream);
-            return new OutboundCarrier(socket, stream);
+            return new OutboundCarrier(socket, stream, isWss);
         }
         catch
         {
@@ -264,9 +265,16 @@ internal static class GatewayOutboundTransport
 
     private sealed class TransportUnavailableException(string message, Exception? inner = null) : IOException(message, inner);
 
-    internal sealed class OutboundCarrier(WebSocket socket, QuicPipeStream transport) : IDisposable
+    internal sealed class OutboundCarrier(WebSocket socket, QuicPipeStream transport, bool isWss) : IDisposable
     {
         public WebSocket Socket { get; } = socket;
+        public bool IsWss { get; } = isWss;
+
+        public void AbortWssTransport()
+        {
+            if (IsWss)
+                transport.Dispose();
+        }
 
         public async Task CompleteAsync(TimeSpan timeout, CancellationToken token)
         {

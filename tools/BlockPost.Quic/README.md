@@ -1,5 +1,7 @@
 # BlockPost QUIC helper
 
+> **Legacy helper:** this Go implementation and its ECDSA transport-certificate instructions are retained for older Gateway releases. They are not the 4.0.0 transport implementation. Gateway 4.0.0 uses the native OpenSSL helper documented in [`tools/blockpost-tls/OPENSSL-SOURCE.md`](../blockpost-tls/OPENSSL-SOURCE.md) and its double-hybrid TLS profile. Do not use this legacy helper to build or deploy a 4.0.0 Gateway.
+
 The helper transports BlockPost sessions over one reliable, bidirectional QUIC stream per connection. It uses TLS 1.3 and ALPN `blockpost-inner-stream/1`. Transport certificates and their validated chain use ECDSA. The managed Gateway separately authenticates the peer inside that byte stream and decides whether to open the route.
 
 Build with Go 1.26.4 and the versions pinned in `go.mod` and `go.sum`. The helper does not require cgo or a native MsQuic library.

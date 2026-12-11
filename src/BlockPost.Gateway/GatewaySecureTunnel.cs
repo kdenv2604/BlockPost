@@ -158,7 +158,7 @@ internal sealed class GatewaySecureInbound(
         // После Upgrade удалённый FIN может отменить HTTP-запрос раньше, чем
         // придут уже прочитанные WebSocket-кадры. Завершение проверяет TLS внутри туннеля,
         // а отзывать допуск и останавливать сеанс по-прежнему может служба.
-        await RunAcceptedAsync(wire, source, preAuth, admission.Token);
+        await RunAcceptedAsync(wire, source, preAuth, isWss: true, admission.Token);
     }
 
     public async Task RunDirectAsync(WebSocket wire, IPAddress? remoteIp, CancellationToken stopping)
@@ -173,10 +173,11 @@ internal sealed class GatewaySecureInbound(
         if (admission is null)
             wire.Abort();
         else
-            await RunAcceptedAsync(wire, new ConnectionSource(remoteIp, null), preAuth, admission.Token);
+            await RunAcceptedAsync(wire, new ConnectionSource(remoteIp, null), preAuth, isWss: false, admission.Token);
     }
 
-    private async Task RunAcceptedAsync(WebSocket wire, ConnectionSource source, IDisposable preAuth, CancellationToken stopping)
+    private async Task RunAcceptedAsync(WebSocket wire, ConnectionSource source, IDisposable preAuth, bool isWss,
+        CancellationToken stopping)
     {
         var occurred = DateTimeOffset.UtcNow;
         DailyConnectionJournal? journal = null;
@@ -236,6 +237,8 @@ internal sealed class GatewaySecureInbound(
                 reason = ConnectionRejectionReason.PendingApproval;
                 await GatewaySecureTunnel.ConfirmLearningAsync(secure.Stream, deadline.Token);
                 await GatewaySecureTunnel.FinishLearningAsync(secure, timeout, deadline.Token);
+                if (isWss)
+                    await secure.CloseWssAsync(timeout, deadline.Token);
                 learningFinished = true;
                 return;
             }
@@ -258,6 +261,8 @@ internal sealed class GatewaySecureInbound(
             await GatewaySecureTunnel.ConfirmRouteAsync(secure.Stream, deadline.Token);
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
             await GatewaySecureTunnel.RelayAsync(secure, backend, timeout, peerLease.Token);
+            if (isWss)
+                await secure.CloseWssAsync(timeout, peerLease.Token);
         }
         catch (Exception error) when (GatewaySecureTunnel.IsConnectionFailure(error))
         {

@@ -102,6 +102,7 @@ int bp_dial_quic(const char *address, const char *name, const char *client_certi
     ASN1_OCTET_STRING_free(ip);
     if (context == NULL
         || SSL_CTX_set_domain_flags(context, SSL_DOMAIN_FLAG_SINGLE_THREAD) != 1
+        || !bp_quic_enable_liveness(context)
         || !bp_configure_carrier_trust(context, ip_literal, &self_signed_ip)
         || !bp_load_carrier_client_identity(context, BP_TLS_QUIC, client_certificate))
         goto finished;
@@ -143,6 +144,8 @@ int bp_dial_quic(const char *address, const char *name, const char *client_certi
     phase = "stream relay";
     result = bp_quic_relay(connection, stream, udp, local, 0, NULL, NULL,
                           bp_stdio_bridge_close_authenticated_output, pipes, &native_error);
+    if (result == BP_NET_OK)
+        result = bp_quic_finish_connection(connection, udp, &native_error);
     ok = bp_stdio_bridge_finish(pipes, result == BP_NET_OK);
 
 finished:

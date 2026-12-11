@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import socket
+import subprocess
 import tempfile
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -74,8 +75,12 @@ def assert_denied(gateway, partner, backend):
     assert backend.requests == requests, "Заблокированное поколение дошло до приложения"
 
 
+def expect_command_failure(gateway, *args, expected):
+    result = subprocess.run([*gateway.launch, *args], env=gateway.env, capture_output=True, timeout=8)
+    assert result.returncode != 0 and expected in result.stderr, (args, result.stderr)
+
+
 def run(args):
-    args.quic = args.wss = False
     with ExitStack() as cleanup:
         root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="bp-rotation-"))).resolve()
         first_backend, second_backend = (cleanup.enter_context(Backend()) for _ in range(2))
@@ -84,9 +89,28 @@ def run(args):
         second = Gateway(root / "b", args, second_backend, "route-b", ports[3:])
         for gateway in (first, second):
             cleanup.callback(gateway.stop)
-        not_after = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        first_roots = init_roots(first, not_after)
-        second_roots = init_roots(second, not_after)
+        first.configure_identity_policy(90, 120)
+        second.configure_identity_policy(359, 366)
+        invalid = json.loads((first.directory / "exchange.json").read_text(encoding="utf-8"))
+        invalid["identityLifetimeDays"] = 367
+        write_json(first.directory / "exchange.json", invalid)
+        expect_command_failure(first, "identity", "status", expected="Проверьте".encode("utf-8"))
+        first.configure_identity_policy(90, 120)
+
+        now = datetime.now(timezone.utc)
+        first_not_after = (now + timedelta(days=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        second_not_after = (now + timedelta(days=366)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        too_far_first = (now + timedelta(days=121)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        too_far_second = (now + timedelta(days=367)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        expect_command_failure(first, "identity", "init-root", "incoming", "--not-after", too_far_first,
+                               expected="120 дней".encode("utf-8"))
+        expect_command_failure(second, "identity", "init-root", "incoming", "--not-after", too_far_second,
+                               expected="366 дней".encode("utf-8"))
+        first_roots = init_roots(first, first_not_after)
+        second_roots = init_roots(second, second_not_after)
+        assert "state=current" in first.call("identity", "status", "incoming")
+        assert "rotateAfterDays=90 lifetimeDays=120" in first.call("identity", "status", "incoming")
+        assert "rotateAfterDays=359 lifetimeDays=366" in second.call("identity", "status", "incoming")
         assert len({fingerprint for roots in (first_roots, second_roots) for _, fingerprint in roots.values()}) == 4
         configure_pins(first, second, second_roots)
         configure_pins(second, first, first_roots)
@@ -142,4 +166,7 @@ if __name__ == "__main__":
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--openssl", required=True)
     parser.add_argument("--helper", required=True, type=lambda path: Path(path).resolve(strict=True))
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--wss", action="store_true")
+    transport.add_argument("--quic", action="store_true")
     run(parser.parse_args())

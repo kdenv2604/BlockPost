@@ -12,7 +12,7 @@ Application → local CONNECT → QUIC / WSS / TLS/TCP → remote Gateway → au
 
 ## 4.0.0 protocol
 
-Outer and inner connections use TLS 1.3, `TLS_AES_256_GCM_SHA384`, the hybrid group `SecP384r1MLKEM1024` (ML-KEM-1024 and ephemeral P-384 ECDHE), and ML-DSA-87 certificates. Each handshake derives fresh traffic keys. Session resumption, tickets, and 0-RTT are disabled. The profile rejects RSA, P-256, and earlier wire versions.
+The 4.0.0 profile is deliberately **double hybrid**: key establishment combines ML-KEM-1024 with ephemeral P-384 ECDHE in `SecP384r1MLKEM1024`, while peer authentication requires both ML-DSA-87 mutual TLS and a separate session-bound ECDSA P-384 proof. Outer and inner connections use TLS 1.3 and the sole cipher suite `TLS_AES_256_GCM_SHA384`. Each handshake derives fresh traffic keys. Session resumption, tickets, and 0-RTT are disabled. The profile rejects RSA, P-256, and earlier wire versions.
 
 QUIC and direct TLS/TCP use outer ALPN `blockpost-inner-stream/3`. WSS uses outer ALPN `http/1.1` and accepts `GET /blockpost/v1/tunnel` with an HTTP/1.1 WebSocket upgrade and the exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Other requests receive the **BlockPost · 403 Forbidden** page after successful TLS. The inner ALPN is `blockpost-inner/4` on all carriers.
 
@@ -33,9 +33,9 @@ To migrate to 4.0.0, update both peers, reissue their transport certificates, ru
 
 ## Build and deploy
 
-Version 4.0.0 is undergoing release verification. The nine packaging targets are Windows x64 and ARM64, Linux x64 and ARM64, FreeBSD i386, x64, and ARM64, and macOS x64 and ARM64. Each target has its own package and verification. Gateway requires ASP.NET Core Runtime 10, SQLite 3.37 or newer with mutex support, and the native helper for the host architecture.
+Version 4.0.0 is undergoing release verification. The nine packaging targets are Windows x64 and ARM64, Linux x64 and ARM64, FreeBSD i386, x64, and ARM64, and macOS x64 and ARM64. Each target has its own package and verification. Gateway requires .NET and ASP.NET Core Runtime 10.0.16 or newer, SQLite 3.54.1 or newer with mutex support, and the native helper for the host architecture.
 
-Build Gateway with the .NET 10 SDK and `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. The native helper statically links the pinned OpenSSL 4.1.1 build. Gateway stores private keys in SQLite records encrypted with AES-256-GCM and uses a separate unlock key. [Build the native helper](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
+Build Gateway with .NET SDK 10.0.405 or newer and `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. The native helper statically links the pinned OpenSSL 4.1.1 build. Gateway stores private keys in SQLite records encrypted with AES-256-GCM and uses a separate unlock key. [Build the native helper](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
 [Deployment guide](../DEPLOY.md) · [Configure up to 64 concurrent tunnels](../DEPLOY.md#gateway-capacity) · [Move SSH behind BlockPost](../SSH-CUTOVER.md)
 

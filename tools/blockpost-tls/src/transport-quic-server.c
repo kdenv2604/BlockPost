@@ -23,6 +23,7 @@
 #include <io.h>
 #include <process.h>
 #include <windows.h>
+#include <ws2tcpip.h>
 typedef LONG quic_flag;
 #else
 #include <netinet/in.h>
@@ -228,11 +229,13 @@ static void close_quic_peer(struct quic_peer *peer, int clean)
 {
     SSL *connection = peer->connection;
     if (clean) {
-        /* Даём OpenSSL доставить последние подтверждения и CONNECTION_CLOSE. */
+        /* Инициатор закрывает соединение после чтения FIN ответа.
+         * До этого продолжаем отправку данных и FIN. */
         const uint64_t deadline = bp_net_deadline_after(BP_QUIC_DRAIN_MS);
         while (!get_flag(peer->stopping) && bp_net_now_ms() < deadline) {
             ERR_clear_error();
-            const int closed = SSL_shutdown_ex(connection, SSL_SHUTDOWN_FLAG_NO_BLOCK, NULL, 0);
+            const int closed = SSL_shutdown_ex(connection,
+                SSL_SHUTDOWN_FLAG_WAIT_PEER | SSL_SHUTDOWN_FLAG_NO_BLOCK, NULL, 0);
             if (closed == 1)
                 return;
             if (closed < 0) {
@@ -244,7 +247,7 @@ static void close_quic_peer(struct quic_peer *peer, int clean)
                 break;
         }
     }
-    const SSL_SHUTDOWN_EX_ARGS reason = {clean ? 0U : 1U, NULL};
+    const SSL_SHUTDOWN_EX_ARGS reason = {1U, NULL};
     const int ignored = SSL_shutdown_ex(connection,
         SSL_SHUTDOWN_FLAG_NO_BLOCK | SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_STREAM_FLUSH,
         &reason, sizeof(reason));
@@ -428,7 +431,7 @@ int bp_serve_quic(const char *address, const char *bridge, const char *certifica
     const int key_fd = STDIN_FILENO;
 #endif
 
-    if (context == NULL || !bp_net_valid_unix_path(bridge) ||
+    if (context == NULL || !bp_quic_enable_liveness(context) || !bp_net_valid_unix_path(bridge) ||
         !bp_load_carrier_identity(context, BP_TLS_QUIC, certificate_file, key_fd) ||
         bp_net_listen_udp(address, &udp, &native_error) != BP_NET_OK)
         goto finished;
@@ -451,7 +454,9 @@ int bp_serve_quic(const char *address, const char *bridge, const char *certifica
         goto finished;
 
     signals_installed = install_quic_signals(&signals);
-    if (signals_installed && (ready_reported = bp_write_transport_status(BP_TRANSPORT_READY)))
+    if (signals_installed)
+        ready_reported = bp_write_transport_status(BP_TRANSPORT_READY);
+    if (ready_reported)
         ok = accept_quic_peers(listener, udp, bridge, require_client_certificate, &native_error);
 
 finished:

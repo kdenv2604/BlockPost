@@ -60,20 +60,20 @@ def create_carrier_certificate(args, certificate, private_key, host=HOST):
 def parse_bpi4(encoded):
     identity = base64.b64decode(encoded, validate=True)
     assert base64.b64encode(identity).decode("ascii") == encoded, "Неканонический Base64 идентичности"
+    expected_length, prefix = BPI4_SPKIS[0]
     assert identity.startswith(b"BPI4") and len(identity) == 2742, "Неверная магия или размер BPI4"
-    # Префиксы фиксируют OID ML-DSA-87, OID ecPublicKey/secp384r1 и несжатую точку P-384.
-    offset = 4
-    keys = []
-    for expected_length, prefix in BPI4_SPKIS:
-        length = int.from_bytes(identity[offset:offset + 2], "big")
-        offset += 2
-        assert length == expected_length, "Неверная длина SPKI в BPI4"
-        key = identity[offset:offset + length]
-        assert len(key) == length and key.startswith(prefix), "Неканонический SPKI в BPI4"
-        keys.append(key)
-        offset += length
-    assert offset == len(identity), "Лишние байты в BPI4"
-    return identity, keys
+    length = int.from_bytes(identity[4:6], "big")
+    key = identity[6:6 + length]
+    assert length == expected_length and len(key) == length and key.startswith(prefix), \
+        "Неканонический ML-DSA-87 SPKI в BPI4"
+    offset = 6 + length
+    expected_length, prefix = BPI4_SPKIS[1]
+    length = int.from_bytes(identity[offset:offset + 2], "big")
+    offset += 2
+    key2 = identity[offset:offset + length]
+    assert length == expected_length and len(key2) == length and key2.startswith(prefix), "Неканонический P-384 SPKI в BPI4"
+    assert offset + length == len(identity), "Лишние байты в BPI4"
+    return identity, (key, key2)
 
 
 class Backend(socketserver.ThreadingTCPServer):
@@ -161,6 +161,13 @@ class Gateway:
         for direction, encoded in self.identities.items():
             identity, self.identity_keys[direction] = parse_bpi4(encoded)
             self.fingerprints[direction] = "SHA384:" + hashlib.sha384(identity).hexdigest().upper()
+
+    def configure_identity_policy(self, rotate_after_days, lifetime_days):
+        path = self.directory / "exchange.json"
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["identityRotationAfterDays"] = rotate_after_days
+        config["identityLifetimeDays"] = lifetime_days
+        write_json(path, config)
 
     def configure(self, peer, *, peer_identity=None, unknown_route=False, wss_primary=None):
         entry = dict(authority=peer.authority, route=peer.route)
@@ -257,7 +264,7 @@ class Gateway:
             assert b"<h1>BlockPost</h1>" in response
 
     def check_classical_exchange_rejected(self):
-        # Этот клиент предназначен только для отрицательной проверки локального TLS-входа.
+        # Отрицательный клиент проверяет, что шлюз требует согласованную гибридную группу.
         result = subprocess.run([self.openssl, "s_client", "-connect", f"{HOST}:{self.wss}",
                                  "-tls1_3", "-groups", "X25519", "-alpn", "http/1.1", "-brief"],
                                 input=b"", capture_output=True, timeout=10)
@@ -386,15 +393,19 @@ def run(args):
         ports = reserve_ports(9)
         first = Gateway(root / "a", args, first_backend, "route-a", ports[:3])
         second = Gateway(root / "b", args, second_backend, "route-b", ports[3:6])
+        for gateway in (first, second):
+            status = gateway.call("identity", "status")
+            assert status.count("state=unrooted") == 2 and "rotateAfterDays=14 lifetimeDays=21" in status, status
         spare = Gateway(root / "c", args, second_backend, "route-b",
                         (ports[6], ports[7] if args.wss else second.direct, second.wss if args.wss else ports[8]))
         gateways = (first, second, spare)
         for gateway in gateways:
             cleanup.callback(gateway.stop)
         for index, algorithm in enumerate(("ML-DSA-87", "P-384")):
-            keys = {gateway.identity_keys[direction][index] for gateway in gateways for direction in PEER_DIRECTIONS}
+            keys = {gateway.identity_keys[direction][index]
+                    for gateway in gateways for direction in PEER_DIRECTIONS}
             assert len(keys) == len(gateways) * len(PEER_DIRECTIONS), algorithm
-        print("PASS Для входа и выхода созданы разные ключи ML-DSA-87 и P-384", flush=True)
+        print("PASS Для каждого направления созданы независимые ключи ML-DSA-87 и P-384", flush=True)
         first.configure(second, unknown_route=True)
         second.configure(first)
         spare.configure(second, peer_identity=second.identities["incoming"])
@@ -402,7 +413,7 @@ def run(args):
         second.start()
         if args.wss:
             first.check_classical_exchange_rejected()
-            print("PASS WSS отклонил клиента без обязательной группы SecP384r1MLKEM1024", flush=True)
+            print("PASS WSS отклонил клиента без группы SecP384r1MLKEM1024", flush=True)
 
         legacy = subprocess.run([*first.launch, "learning", "introduce", str(root / "legacy.json")],
                                 env=first.env, capture_output=True, timeout=10)

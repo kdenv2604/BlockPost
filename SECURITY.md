@@ -18,7 +18,7 @@ A public `403 Forbidden` confirms outer TLS and the HTTP response. Test peer aut
 
 ## Cryptographic assumptions
 
-Each TLS 1.3 connection uses `SecP384r1MLKEM1024` and `TLS_AES_256_GCM_SHA384`. TLS resumption, tickets and early data are disabled. The hybrid group combines ephemeral P‑384 and ML‑KEM‑1024. Its shared secret is designed to retain protection when one component remains secure. The inner channel requires both ML‑DSA‑87 in mutual TLS and an ECDSA P‑384 proof bound to that TLS exporter and the peer identity. Authentication therefore depends on the security of the proofs, the verified binding and the endpoints. `BPR1` is an optional SLH‑DSA‑SHAKE‑256s root that binds short-lived working pairs.
+The 4.0.0 profile is deliberately **double hybrid**. Each TLS 1.3 connection uses `SecP384r1MLKEM1024` for key establishment and `TLS_AES_256_GCM_SHA384`; the group combines ephemeral P‑384 ECDHE and ML‑KEM‑1024. TLS resumption, tickets and early data are disabled. The inner channel requires both ML‑DSA‑87 in mutual TLS and an ECDSA P‑384 proof bound to that TLS exporter and the peer identity. Authentication therefore depends on the security of both proofs, the verified binding and the endpoints. `BPR1` is an optional SLH‑DSA‑SHAKE‑256s root that binds short-lived working pairs.
 
 ## Identity visibility
 

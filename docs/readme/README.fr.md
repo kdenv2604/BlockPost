@@ -8,7 +8,7 @@ BlockPost est une passerelle open source qui permet de placer rapidement des ser
 
 ## Protocole 4.0.0
 
-Les connexions externe et interne utilisent TLS 1.3, `TLS_AES_256_GCM_SHA384`, le groupe hybride `SecP384r1MLKEM1024` (ML-KEM-1024 et ECDHE P-384 éphémère) et des certificats ML-DSA-87. Chaque négociation dérive de nouvelles clés de trafic. La reprise de session, les tickets et le 0-RTT sont désactivés. Le profil rejette RSA, P-256 et les versions antérieures du protocole.
+Le profil 4.0.0 est volontairement **à double hybridation** : l’établissement de clé combine ML-KEM-1024 et ECDHE P-384 éphémère avec `SecP384r1MLKEM1024`, tandis que l’authentification du pair exige à la fois le TLS mutuel ML-DSA-87 et une preuve ECDSA P-384 distincte, liée à la session. Les connexions externe et interne utilisent TLS 1.3 et l’unique suite `TLS_AES_256_GCM_SHA384`. Chaque négociation dérive de nouvelles clés de trafic. La reprise de session, les tickets et le 0-RTT sont désactivés. Le profil rejette RSA, P-256 et les versions antérieures du protocole.
 
 QUIC et TLS/TCP direct utilisent l’ALPN externe `blockpost-inner-stream/3`. WSS utilise l’ALPN `http/1.1` et accepte `GET /blockpost/v1/tunnel` avec une mise à niveau WebSocket HTTP/1.1 et l’en-tête exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Les autres requêtes reçoivent la page **BlockPost · 403 Forbidden** après la réussite de TLS. L’ALPN interne est `blockpost-inner/4` sur les trois transports.
 
@@ -29,9 +29,9 @@ Pour passer à la version 4.0.0, mettez à jour les deux pairs, réémettez leur
 
 ## Compiler et déployer
 
-La version 4.0.0 est en cours de validation avant publication. Des paquets individuels sont prévus pour Windows x64 et ARM64, Linux x64 et ARM64, FreeBSD i386, x64 et ARM64, et macOS x64 et ARM64. Chaque paquet est vérifié sur sa plateforme cible. La passerelle nécessite ASP.NET Core Runtime 10, SQLite 3.37 ou une version ultérieure avec prise en charge des mutex, ainsi que l’utilitaire natif adapté à l’architecture.
+La version 4.0.0 est en cours de validation avant publication. Des paquets individuels sont prévus pour Windows x64 et ARM64, Linux x64 et ARM64, FreeBSD i386, x64 et ARM64, et macOS x64 et ARM64. Chaque paquet est vérifié sur sa plateforme cible. La passerelle nécessite .NET et ASP.NET Core Runtime 10.0.16 ou ultérieur, SQLite 3.54.1 ou ultérieur avec prise en charge des mutex, ainsi que l’utilitaire natif adapté à l’architecture.
 
-Compilez la passerelle avec le SDK .NET 10 et `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. L’utilitaire natif lie statiquement la version OpenSSL 4.1.1 fixée par le projet. La passerelle chiffre ses clés privées dans SQLite avec AES-256-GCM et conserve séparément la clé de déchiffrement. [Compiler l’utilitaire natif](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
+Compilez la passerelle avec le SDK .NET 10.0.405 ou ultérieur et `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. L’utilitaire natif lie statiquement la version OpenSSL 4.1.1 fixée par le projet. La passerelle chiffre ses clés privées dans SQLite avec AES-256-GCM et conserve séparément la clé de déchiffrement. [Compiler l’utilitaire natif](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
 [Guide de déploiement](../DEPLOY.md) · [Configurer jusqu’à 64 tunnels simultanés](../DEPLOY.md#gateway-capacity)
 

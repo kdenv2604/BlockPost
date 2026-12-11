@@ -19,6 +19,7 @@ try
     if (args is not (["init"] or ["init", "pq"] or ["serve"] or
         ["learning", "status" or "disable" or "fingerprints" or "pending"] or
         ["learning", "enable", _, "--from", _] or ["learning", "compare" or "approve" or "reject", _] or
+        ["identity", "status"] or ["identity", "status", "incoming" or "outgoing"] or
         ["identity", "init-root" or "rotate", "incoming" or "outgoing", "--not-after", _] or
         ["peer", "list"] or ["peer", "revoke", _] or ["peer", "min-serial", _, _] or
         ["direction", "status"] or
@@ -27,6 +28,7 @@ try
         Console.Error.WriteLine("Usage: BlockPost.Gateway.dll init [pq] | serve | --version");
         Console.Error.WriteLine("       BlockPost.Gateway.dll learning enable <duration> --from <IP|CIDR>[,<IP|CIDR>...] | learning <status|disable|fingerprints|pending>");
         Console.Error.WriteLine("       BlockPost.Gateway.dll learning compare <peer.json> | learning <approve|reject> <SHA384:fingerprint>");
+        Console.Error.WriteLine("       BlockPost.Gateway.dll identity status [incoming|outgoing]");
         Console.Error.WriteLine("       BlockPost.Gateway.dll identity <init-root|rotate> <incoming|outgoing> --not-after <UTC timestamp>");
         Console.Error.WriteLine("       BlockPost.Gateway.dll peer list | peer revoke <fingerprint> | peer min-serial <root-fingerprint> <serial>");
         Console.Error.WriteLine("       BlockPost.Gateway.dll direction status | direction <incoming|outgoing> <on|off>");
@@ -136,11 +138,25 @@ try
     learning.Initialize();
     var peerPolicy = new GatewayPeerPolicy(settings.DatabaseFile, readyId);
     peerPolicy.Initialize();
+    if (args is ["identity", "status"] or ["identity", "status", "incoming" or "outgoing"])
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (args.Length == 2 || args[2] == "incoming")
+            PrintIdentityStatus("incoming", incomingKeys, settings, now);
+        if (args.Length == 2 || args[2] == "outgoing")
+            PrintIdentityStatus("outgoing", outgoingKeys, settings, now);
+        return 0;
+    }
     if (args is ["identity", var operationName, var direction, "--not-after", var notAfterText])
     {
         if (!DateTimeOffset.TryParseExact(notAfterText, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal, out var notAfter) || notAfter <= DateTimeOffset.UtcNow)
-            throw new FormatException("Укажите будущий срок в UTC в формате yyyy-MM-ddTHH:mm:ssZ.");
+                DateTimeStyles.AssumeUniversal, out var notAfter))
+            throw new FormatException("Укажите срок в UTC в формате yyyy-MM-ddTHH:mm:ssZ.");
+        var now = DateTimeOffset.UtcNow;
+        var latestExpiry = now.AddDays(settings.IdentityLifetimeDays);
+        if (notAfter <= now || notAfter > latestExpiry)
+            throw new ArgumentOutOfRangeException(nameof(notAfter),
+                $"Срок удостоверения должен быть в будущем и не превышать заданные {settings.IdentityLifetimeDays} дней (абсолютный максимум — 366 дней).");
 
         using var operation = state.LockProvisioning();
         using var rotation = new CancellationTokenSource(TimeSpan.FromSeconds(settings.UpstreamTimeoutSeconds));
@@ -293,6 +309,7 @@ try
     }
 
 }
+
 catch (Exception error) when (error is not OutOfMemoryException)
 {
     var stateCode = error switch
@@ -303,6 +320,25 @@ catch (Exception error) when (error is not OutOfMemoryException)
     };
     Console.Error.WriteLine($"BLOCKPOST_GATEWAY_FAILED type={error.GetType().Name} hresult=0x{error.HResult:X8}{stateCode}");
     return 1;
+}
+
+static void PrintIdentityStatus(string direction, GatewayPqIdentityStore store,
+    GatewayExchangeSettings settings, DateTimeOffset now)
+{
+    using var identity = store.Load();
+    if (identity.Generation == 0 || identity.NotAfterUnixSeconds == 0)
+    {
+        Console.WriteLine($"BLOCKPOST_IDENTITY_STATUS direction={direction} state=unrooted generation=0 " +
+            $"rotateAfterDays={settings.IdentityRotationAfterDays} lifetimeDays={settings.IdentityLifetimeDays}");
+        return;
+    }
+
+    var expires = DateTimeOffset.FromUnixTimeSeconds(checked((long)identity.NotAfterUnixSeconds));
+    var rotationDue = expires.AddDays(settings.IdentityRotationAfterDays - settings.IdentityLifetimeDays);
+    string state = now >= expires ? "expired" : now >= rotationDue ? "rotation-due" : "current";
+    Console.WriteLine($"BLOCKPOST_IDENTITY_STATUS direction={direction} state={state} generation={identity.Generation} " +
+        $"rotateAfterDays={settings.IdentityRotationAfterDays} lifetimeDays={settings.IdentityLifetimeDays} " +
+        $"rotationDue={rotationDue:O} expires={expires:O}");
 }
 
 static string RequiredAbsolutePath(string name)

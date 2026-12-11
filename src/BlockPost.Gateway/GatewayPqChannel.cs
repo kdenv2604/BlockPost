@@ -20,6 +20,7 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
     private readonly Task _ciphertextToCarrier;
     private readonly string _socketPath;
     private readonly WebSocket _carrier;
+    private bool _wssClosed;
 
     private GatewayPqChannel(HelperStream helper, CancellationTokenSource lifetime,
         NetworkStream bridge, Task tunnel, Task ciphertextToCarrier, string socketPath, WebSocket carrier, byte[] identity,
@@ -56,6 +57,20 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
         // последний TLS-блок и close_notify, а мост передаст их во внешний транспорт.
         await Task.WhenAll(_ciphertextToCarrier, _helper.WaitForSuccessfulExitAsync(deadline.Token))
             .WaitAsync(deadline.Token);
+    }
+
+    public async Task CloseWssAsync(TimeSpan timeout, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(timeout);
+        // Вызывается после проверки внутреннего TLS close_notify и передачи всех его кадров.
+        // Ответный Close читает уже запущенный мост, поэтому отдельное чтение из WebSocket не нужно.
+        await _carrier.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, deadline.Token)
+            .WaitAsync(deadline.Token);
+        await _tunnel.WaitAsync(deadline.Token);
+        if (_carrier.CloseStatus != WebSocketCloseStatus.NormalClosure)
+            throw new IOException("Внешний WSS-канал не подтвердил штатное закрытие.");
+        _wssClosed = true;
     }
 
     public static string DefaultHelper()
@@ -189,7 +204,8 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync() => CloseAsync(_helper, _lifetime, _bridge, _tunnel, _socketPath, _carrier);
+    public ValueTask DisposeAsync() => CloseAsync(_helper, _lifetime, _bridge, _tunnel, _socketPath,
+        _wssClosed ? null : _carrier);
 
     private static HelperStream StartHelper(string executable, params string[] arguments)
     {
@@ -294,7 +310,7 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
     }
 
     private static async ValueTask CloseAsync(HelperStream? helper, CancellationTokenSource lifetime,
-        NetworkStream? bridge, Task transport, string path, WebSocket carrier)
+        NetworkStream? bridge, Task transport, string path, WebSocket? carrier)
     {
         using (lifetime)
         {
@@ -302,7 +318,7 @@ internal sealed class GatewayPqChannel : IAsyncDisposable
             {
                 // После отказа WebSocket может остаться в чтении, которое одной отменой
                 // не закрывается. Размыкаем транспорт до ожидания обоих мостов.
-                carrier.Abort();
+                carrier?.Abort();
                 await lifetime.CancelAsync();
                 helper?.Dispose();
                 if (bridge is not null)

@@ -10,9 +10,11 @@
 
 ## Установить среду выполнения
 
-Архив Gateway использует установленную на сервере среду выполнения. Подберите нативный порт .NET 10 для вашей архитектуры и выпуска FreeBSD. Установите библиотеки и данные ICU, а также SQLite 3.37 или новее с поддержкой мьютексов. [Порт .NET для FreeBSD](https://freebsdfoundation.org/project/net-dotnet-port/) · [`lang/dotnet` в дереве портов FreeBSD](https://cgit.freebsd.org/ports/tree/lang/dotnet)
+Архив Gateway использует установленную на сервере среду выполнения. Подберите нативный порт .NET 10.0.16 или новее для вашей архитектуры и выпуска FreeBSD. Ранние runtime содержат известные уязвимости и приложением не принимаются. Установите библиотеки и данные ICU, а также SQLite 3.54.1 или новее с поддержкой мьютексов. [Порт .NET для FreeBSD](https://freebsdfoundation.org/project/net-dotnet-port/) · [`lang/dotnet` в дереве портов FreeBSD](https://cgit.freebsd.org/ports/tree/lang/dotnet)
 
-Проверьте среды командой `dotnet --list-runtimes` из того же `dotnet`, которым будет запускаться служба. В выводе должны быть обе записи `Microsoft.NETCore.App 10.0.x` и `Microsoft.AspNetCore.App 10.0.x`.
+Проверьте среды командой `dotnet --list-runtimes` из того же `dotnet`, которым будет запускаться служба. В выводе должны быть обе записи `Microsoft.NETCore.App 10.0.16` и `Microsoft.AspNetCore.App 10.0.16` (или новее).
+
+Для FreeBSD 14 i386 обе среды доступны в отдельном выпуске порта .NET. Для запуска Gateway загрузите файлы `dotnet-runtime-10.0.16-freebsd-14-i386.tar.gz` и `aspnetcore-runtime-10.0.16-freebsd-14-i386.tar.gz`. Сверьте контрольные суммы из выпуска и распакуйте оба архива в общий каталог. В сервисе укажите полный путь к расположенному там `dotnet`. Перед запуском службы выполните этим же `dotnet` команду `dotnet /usr/local/libexec/blockpost-gateway/BlockPost.Gateway.dll --version`. [Выпуск .NET для FreeBSD 14 i386](https://github.com/kdenv2604/runtime/releases/tag/freebsd-i386-v10.0.16-sdk-10.0.405)
 
 ## Установить файлы и задать маршруты
 
@@ -54,8 +56,7 @@ fi
 
 ```sh
 gateway() {
-  sudo -u blockpost /bin/sh -c 'umask 007; exec "$@"' gateway /usr/bin/env \
-    DOTNET_ReadyToRun=0 \
+  sudo -u blockpost /bin/sh -c 'umask 007; cd /usr/local/libexec/blockpost-gateway && exec "$@"' gateway /usr/bin/env \
     BLOCKPOST_EXCHANGE_CONFIG=/usr/local/etc/blockpost-gateway/exchange.json \
     BLOCKPOST_DIRECT_CONFIG=/usr/local/etc/blockpost-gateway/direct.json \
     BLOCKPOST_OUTBOUND_CONFIG=/usr/local/etc/blockpost-gateway/outbound.json \
@@ -68,8 +69,8 @@ gateway init
 gateway serve
 ```
 
-Для этих команд нужен `sudo` либо доступный аналог для запуска от имени `blockpost`. Для автоматического запуска передайте эти же параметры локальной службе `rc.d`. Каталог `/var/run/blockpost-gateway` создавайте перед запуском. Состояние остаётся в `/var/db/blockpost-gateway`.
+Для этих команд нужен `sudo` либо доступный аналог для запуска от имени `blockpost`. Для автоматического запуска передайте эти же параметры локальной службе `rc.d`. Запускайте Gateway из каталога приложения `/usr/local/libexec/blockpost-gateway`. В FreeBSD ASP.NET отслеживает файлы в рабочем каталоге, и запуск из корня большого дерева может исчерпать общий лимит файловых дескрипторов. Каталог `/var/run/blockpost-gateway` создавайте перед запуском. Состояние остаётся в `/var/db/blockpost-gateway`.
 
 ## Проверить обмен
 
-Выполните `gateway direction status`, затем проверьте CONNECT с разрешённым назначением и HTTPS-ответ `403` на порту WSS с клиента, который поддерживает ML‑KEM‑1024 и ML‑DSA‑87 в TLS и доверяет цепочке. При `gateway direction incoming off` действующий входящий туннель должен сразу закрыться. Исходящее направление продолжит работать. Для знакомства откройте окна с IP или CIDR партнёров, затем сверьте и подтвердите отпечатки по общей инструкции. При переходе с прежнего профиля переиздайте транспортные сертификаты и выполните `gateway init pq` до запуска службы. [Проверка HTTPS](DEPLOY.md#gateway-probe) · [Обучение и CONNECT](DEPLOY.md#gateway-learning) · [Переход с прежнего профиля](DEPLOY.md#gateway-migration)
+Выполните `gateway direction status`, затем проверьте CONNECT с разрешённым назначением и HTTPS-ответ `403` на порту WSS с клиента, который поддерживает TLS 1.3, группу `SecP384r1MLKEM1024`, сертификаты ML‑DSA‑87 и доверяет цепочке. В полном профиле Gateway для установления ключа комбинируются ML‑KEM‑1024 и эфемерный P‑384 ECDHE, а аутентификация узла требует ML‑DSA‑87 и отдельное сеансовое доказательство ECDSA P‑384. При `gateway direction incoming off` действующий входящий туннель должен сразу закрыться. Исходящее направление продолжит работать. Для знакомства откройте окна с IP или CIDR партнёров, затем сверьте и подтвердите отпечатки по общей инструкции. При переходе с прежнего профиля переиздайте транспортные сертификаты и выполните `gateway init pq` до запуска службы. [Проверка HTTPS](DEPLOY.md#gateway-probe) · [Обучение и CONNECT](DEPLOY.md#gateway-learning) · [Переход с прежнего профиля](DEPLOY.md#gateway-migration)

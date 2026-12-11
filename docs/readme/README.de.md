@@ -8,7 +8,7 @@ BlockPost ist ein Open-Source-Gateway, das bestehende TCP-Dienste schnell über 
 
 ## Protokoll 4.0.0
 
-Äußere und innere Verbindungen verwenden TLS 1.3, `TLS_AES_256_GCM_SHA384`, die Hybridgruppe `SecP384r1MLKEM1024` (ML-KEM-1024 und ephemeres P-384-ECDHE) und ML-DSA-87-Zertifikate. Jeder Handshake leitet neue Verkehrsschlüssel ab. Sitzungswiederaufnahme, Tickets und 0-RTT sind deaktiviert. Das Profil weist RSA, P-256 und frühere Protokollversionen zurück.
+Das Profil 4.0.0 ist bewusst **doppelt hybrid**: Der Schlüsselaustausch kombiniert ML-KEM-1024 mit ephemeralem P-384-ECDHE über `SecP384r1MLKEM1024`; zur Peer-Authentisierung sind sowohl ML-DSA-87 in gegenseitigem TLS als auch ein separater, sitzungsgebundener ECDSA-P-384-Nachweis erforderlich. Äußere und innere Verbindungen verwenden TLS 1.3 und ausschließlich `TLS_AES_256_GCM_SHA384`. Jeder Handshake leitet neue Verkehrsschlüssel ab. Sitzungswiederaufnahme, Tickets und 0-RTT sind deaktiviert. Das Profil weist RSA, P-256 und frühere Protokollversionen zurück.
 
 QUIC und direktes TLS/TCP verwenden außen ALPN `blockpost-inner-stream/3`. WSS verwendet ALPN `http/1.1` und akzeptiert `GET /blockpost/v1/tunnel` mit einem HTTP/1.1-WebSocket-Upgrade und exakt `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Andere Anfragen erhalten nach erfolgreichem TLS die Seite **BlockPost · 403 Forbidden**. Der innere ALPN lautet für alle Transporte `blockpost-inner/4`.
 
@@ -29,9 +29,9 @@ Aktualisieren Sie beim Wechsel zu 4.0.0 beide Gegenstellen, stellen Sie die Tran
 
 ## Kompilieren und installieren
 
-Version 4.0.0 wird vor der Veröffentlichung geprüft. Separate Pakete sind für Windows x64 und ARM64, Linux x64 und ARM64, FreeBSD i386, x64 und ARM64 sowie macOS x64 und ARM64 vorgesehen. Jedes Paket wird auf seiner Zielplattform geprüft. Der Gateway benötigt ASP.NET Core Runtime 10, SQLite ab 3.37 mit Mutex-Unterstützung und das native Hilfsprogramm für die jeweilige Architektur.
+Version 4.0.0 wird vor der Veröffentlichung geprüft. Separate Pakete sind für Windows x64 und ARM64, Linux x64 und ARM64, FreeBSD i386, x64 und ARM64 sowie macOS x64 und ARM64 vorgesehen. Jedes Paket wird auf seiner Zielplattform geprüft. Der Gateway benötigt .NET und ASP.NET Core Runtime 10.0.16 oder neuer, SQLite 3.54.1 oder neuer mit Mutex-Unterstützung und das native Hilfsprogramm für die jeweilige Architektur.
 
-Erstellen Sie den Gateway mit dem .NET 10 SDK und `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Das native Hilfsprogramm bindet die festgelegte Version OpenSSL 4.1.1 statisch ein. Der Gateway speichert private Schlüssel in mit AES-256-GCM verschlüsselten SQLite-Einträgen. Der Schlüssel zur Entschlüsselung bleibt separat. [Natives Hilfsprogramm kompilieren](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
+Erstellen Sie den Gateway mit dem .NET SDK 10.0.405 oder neuer und `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. Das native Hilfsprogramm bindet die festgelegte Version OpenSSL 4.1.1 statisch ein. Der Gateway speichert private Schlüssel in mit AES-256-GCM verschlüsselten SQLite-Einträgen. Der Schlüssel zur Entschlüsselung bleibt separat. [Natives Hilfsprogramm kompilieren](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
 [Installation](../DEPLOY.md) · [Bis zu 64 gleichzeitige Tunnel konfigurieren](../DEPLOY.md#gateway-capacity)
 
