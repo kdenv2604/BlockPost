@@ -51,6 +51,7 @@ jobs:
               throw "Missing $framework 10.0.16."
             }
           }
+          if ($IsMacOS) { 'TMPDIR=/tmp' >> $env:GITHUB_ENV }
       - name: Prepare the Windows C compiler
         if: runner.os == 'Windows'
         env:
@@ -103,6 +104,13 @@ jobs:
           "BLOCKPOST_TEST_OPENSSL=$(Join-Path $native $files[1])" >> $env:GITHUB_ENV
           "BLOCKPOST_TEST_HELPER=$(Join-Path $native $files[2])" >> $env:GITHUB_ENV
           "OPENSSL_CONF=$(Join-Path $native 'openssl.cnf')" >> $env:GITHUB_ENV
+          if ($IsMacOS) {
+            $mach = xcrun vtool -show-build (Join-Path $native $files[2])
+            $mach | Write-Output
+            if (-not ($mach -match '^\s*minos\s+15\.0(?:\.0)?\s*$')) {
+              throw 'The macOS helper does not have the expected deployment target.'
+            }
+          }
       - name: Build the Gateway and verify all three transports
         run: |
           $ErrorActionPreference = 'Stop'
@@ -132,16 +140,19 @@ jobs:
           dotnet run --project checks/tunnel-pump-check --configuration Release
       - name: Check HTTP Exchange and Pull through Gateway
         if: inputs.extended
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $build = Join-Path $env:RUNNER_TEMP 'exchange-check'
-          dotnet build checks/pq-exchange-check -c Release --artifacts-path $build
-          $fixture = Join-Path $build 'bin/PqExchange.Check/release/PqExchange.Check.dll'
-          foreach ($transport in @('', '--wss', '--quic')) {
-            $mode = @($transport | Where-Object { $_ })
-            python -u -B checks/gateway-quickstart/run-exchange.py $env:BLOCKPOST_TEST_APP $env:BLOCKPOST_TEST_SQLITE --helper $env:BLOCKPOST_TEST_HELPER --openssl $env:BLOCKPOST_TEST_OPENSSL --fixture $fixture @mode
-          }
+          set -eu
+          umask 077
+          build="$RUNNER_TEMP/exchange-check"
+          dotnet build checks/pq-exchange-check -c Release --artifacts-path "$build"
+          fixture="$build/bin/PqExchange.Check/release/PqExchange.Check.dll"
+          for transport in tcp wss quic; do
+            set --
+            if [ "$transport" != tcp ]; then set -- "--$transport"; fi
+            python -u -B checks/gateway-quickstart/run-exchange.py "$BLOCKPOST_TEST_APP" "$BLOCKPOST_TEST_SQLITE" \
+              --helper "$BLOCKPOST_TEST_HELPER" --openssl "$BLOCKPOST_TEST_OPENSSL" --fixture "$fixture" "$@"
+          done
       - name: Check SSH cutover and rollback
         if: inputs.extended
         run: python -B checks/ssh-cutover/test-cutover.py

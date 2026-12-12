@@ -73,6 +73,9 @@ foreach(library IN ITEMS OpenSSL::SSL OpenSSL::Crypto)
     endif()
 endforeach()
 
+# Передаём проверенные заголовки через -I, чтобы Clang не выбрал системный OpenSSL.
+set_property(TARGET OpenSSL::SSL OpenSSL::Crypto PROPERTY SYSTEM FALSE)
+
 find_package(Git REQUIRED)
 execute_process(
     COMMAND "${GIT_EXECUTABLE}" rev-parse --verify HEAD
