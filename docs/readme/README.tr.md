@@ -35,10 +35,10 @@ Gateway için 10.0.16 veya üzeri .NET ve ASP.NET Core çalışma zamanları ile
 
 - **Windows x64/ARM64.** İki çalışma zamanını ve SQLite'ı ayrı olarak yükleyin. [Kurulum](../WINDOWS.md)
 - **Linux x64/ARM64.** glibc 2.34 veya üzeri gerekir. `sudo sh install.sh 4.0.0` komutunu çalıştırmadan önce iki çalışma zamanını, SQLite'ı, systemd'yi ve OpenSSL 3.5 veya üzerini kurun. Betiği deponun güvenilir bir kopyasından çalıştırın. [Kurulum](../DEPLOY.md)
-- **macOS.** İki çalışma zamanını ve SQLite'ı ayrı olarak yükleyin. Apple Silicon için ARM64 arşivi macOS 27 veya üzerini gerektirir. Yayımlanan x64 arşivi de macOS 27 gerektirir ve Intel Mac'lerde çalışmaz. [Kurulum](../MACOS.md)
+- **macOS.** İki çalışma zamanını ve SQLite'ı ayrı olarak yükleyin. Düzeltilen 4.0.0 arşivleri macOS 15 ve sonraki sürümleri destekler. Intel Mac'lerde x64, Apple Silicon'da ARM64 kullanın. [Kurulum](../MACOS.md)
 - **FreeBSD.** Sürümün güvenilir bir kopyasındaki kurulum betiğini kullanın (FreeBSD 14.5 i386 veya 15.1 x64/ARM64). Betik arşivi doğrular, doğrulanmış 10.0.16 çalışma zamanlarını indirir ve arşivle gelen SQLite 3.55.0'ı kurar. ARM64'te sistemin TCP gönderim tamponu boyutunu koruyun. [Kurulum](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md)
 
-İki test ağ geçidini yerel olarak otomatik denetlemek için [Docker Compose demosunu](../../demo/README.md) kullanın. Üretim ağ geçitlerini ilk kez bağlarken yukarıda belirtildiği gibi parmak izlerini güvenilir bir kanal üzerinden karşılaştırıp onaylayın.
+İki test ağ geçidini yerel olarak otomatik denetlemek için [Docker Compose demosunu](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/13b5177bf7dd34804c9f4bd33c2f5a4bb88c5f27/demo/README.md) kullanın. Üretim ağ geçitlerini ilk kez bağlarken yukarıda belirtildiği gibi parmak izlerini güvenilir bir kanal üzerinden karşılaştırıp onaylayın.
 
 Gateway’i .NET SDK 10.0.405 veya üzeriyle `dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:Version=4.0.0 -o ./app` komutuyla derleyin. Yerel yardımcı program, sabitlenmiş OpenSSL 4.1.1 sürümüne statik olarak bağlanır. Ağ geçidi özel anahtarlarını SQLite içinde AES-256-GCM ile şifrelenmiş kayıtlarda saklar. Şifreyi açan anahtar ayrı tutulur. [Yerel yardımcı programı derleme](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
