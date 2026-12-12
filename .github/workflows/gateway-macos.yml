@@ -27,3 +27,4 @@ jobs:
     with:
       runner: ${{ matrix.host }}
       architecture: ${{ matrix.architecture }}
+      package_macos: true

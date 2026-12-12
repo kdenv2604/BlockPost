@@ -93,7 +93,9 @@ def prepare_tls(work, output, system, architecture, env):
                           f"-DCMAKE_OSX_DEPLOYMENT_TARGET={MACOS_MINIMUM}"])
     subprocess.run(configure, env=env, check=True)
     subprocess.run(["cmake", "--build", str(build)], env=env, check=True)
-    subprocess.run(["ctest", "--test-dir", str(build), "--output-on-failure"], env=env, check=True)
+    subprocess.run(["ctest", "--test-dir", str(build), "--output-on-failure",
+                    "--output-junit", str(output / "ctest.xml")], env=env, check=True)
+    shutil.copy2(install / "blockpost-openssl-provenance.json", output)
 
     suffix = ".exe" if system == "Windows" else ""
     shutil.copy2(install / "bin" / f"openssl{suffix}", output)

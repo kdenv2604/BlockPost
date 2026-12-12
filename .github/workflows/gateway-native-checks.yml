@@ -12,6 +12,9 @@ on:
       extended:
         type: boolean
         default: false
+      package_macos:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -132,6 +135,25 @@ jobs:
             $mode = @($transport | Where-Object { $_ })
             python -u -B checks/gateway-quickstart/run-rotation.py $env:BLOCKPOST_TEST_APP $env:BLOCKPOST_TEST_SQLITE --helper $env:BLOCKPOST_TEST_HELPER --openssl $env:BLOCKPOST_TEST_OPENSSL @mode
           }
+      - name: Package the native-tested macOS files
+        if: inputs.package_macos
+        env:
+          PACKAGE_ARCHITECTURE: ${{ inputs.architecture }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $app = Split-Path -Parent $env:BLOCKPOST_TEST_APP
+          $native = Split-Path -Parent $env:BLOCKPOST_TEST_HELPER
+          $output = Join-Path $env:RUNNER_TEMP 'macos-package'
+          python -B checks/gateway-quickstart/package-macos-qa.py $env:PACKAGE_ARCHITECTURE $app $native $output
+      - name: Upload the macOS QA archive and receipts
+        if: inputs.package_macos
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-qa-${{ inputs.architecture }}
+          path: ${{ runner.temp }}/macos-package/
+          if-no-files-found: error
+          retention-days: 7
       - name: Check Server admission and encrypted duplex transfer
         if: inputs.extended
         run: |
