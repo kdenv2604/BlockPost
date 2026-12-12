@@ -16,6 +16,7 @@ OWN_KEYS = Path("/keys/own/peer.json")
 PEER_KEYS = Path("/keys/peer/peer.json")
 GATEWAY = ["dotnet", "/app/BlockPost.Gateway.dll"]
 HELPER = "/app/BlockPost.Quic"
+SQLITE = "/usr/local/lib/blockpost-demo-sqlite.so"
 ROUTE = "demo-service"
 
 
@@ -33,8 +34,7 @@ def initialize_gateway():
     if not trust.exists():
         write_json(trust, [])
     exchange = STATE / "exchange.json"
-    # The image's architecture-independent alias must resolve to a regular SQLite library.
-    sqlite_library = Path("/usr/local/lib/blockpost-demo-sqlite.so").resolve(strict=True)
+    sqlite_library = Path(SQLITE).resolve(strict=True)
     write_json(exchange, {
         "socketPath": str(STATE / "tunnel.sock"),
         "testHttpPort": None,
@@ -61,7 +61,10 @@ def initialize_gateway():
     )
     output = subprocess.check_output([*GATEWAY, "init"], text=True, timeout=30)
     values = dict(line.split("=", 1) for line in output.splitlines())
-    return {"peerIdentity": values["BLOCKPOST_PEER_IDENTITY"]}
+    return {
+        "incomingPeerIdentity": values["BLOCKPOST_INCOMING_PEER_IDENTITY"],
+        "outgoingPeerIdentity": values["BLOCKPOST_OUTGOING_PEER_IDENTITY"],
+    }
 
 
 def wait_for_peer():
@@ -85,8 +88,13 @@ def receiver_certificate():
         temporary = Path(folder)
         new_certificate = temporary / certificate.name
         new_private_key = temporary / private_key.name
-        subprocess.run([HELPER, "generate-carrier-cert", "gateway-b", new_certificate, new_private_key],
-                       check=True, stdout=subprocess.DEVNULL, timeout=10)
+        subprocess.run([
+            "openssl", "req", "-x509", "-newkey", "ML-DSA-87", "-noenc", "-days", "1",
+            "-subj", "/CN=gateway-b", "-addext", "subjectAltName=DNS:gateway-b",
+            "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
+            "-addext", "keyUsage=critical,digitalSignature",
+            "-keyout", new_private_key, "-out", new_certificate,
+        ], check=True, stdout=subprocess.DEVNULL, timeout=10)
         certificate.unlink(missing_ok=True)
         new_private_key.replace(private_key)
         new_certificate.replace(certificate)
@@ -111,10 +119,13 @@ class DemoService(BaseHTTPRequestHandler):
 
 def run_receiver(keys):
     certificate, private_key = receiver_certificate()
-    write_json(OWN_KEYS, {**keys, "tlsCertificate": certificate.read_text(encoding="ascii")})
+    write_json(OWN_KEYS, {
+        "incomingPeerIdentity": keys["incomingPeerIdentity"],
+        "tlsCertificate": certificate.read_text(encoding="ascii"),
+    })
     peer = wait_for_peer()
     write_json(STATE / "trust.json", [{
-        "peerIdentity": peer["peerIdentity"], "role": "gateway", "origins": [],
+        "peerIdentity": peer["outgoingPeerIdentity"], "role": "gateway", "origins": [],
         "name": "gateway-a", "tcpRoutes": [ROUTE],
     }])
     direct = STATE / "direct.json"
@@ -139,14 +150,14 @@ def run_receiver(keys):
 
 
 def run_sender(keys):
-    write_json(OWN_KEYS, keys)
+    write_json(OWN_KEYS, {"outgoingPeerIdentity": keys["outgoingPeerIdentity"]})
     peer = wait_for_peer()
     certificate = STATE / "peer-tls-pq.pem"
     certificate.write_text(peer["tlsCertificate"], encoding="ascii")
     outbound = STATE / "outbound.json"
     write_json(outbound, {"listenPort": 18448, "routes": [{
         "authority": "service.blockpost.test:8080", "route": ROUTE, "tcp": "tls://gateway-b:8443",
-        "peerIdentity": peer["peerIdentity"],
+        "peerIdentity": peer["incomingPeerIdentity"],
     }]})
     os.environ.update(BLOCKPOST_OUTBOUND_CONFIG=str(outbound), BLOCKPOST_PQ_CA_FILE=str(certificate))
     os.execvp(GATEWAY[0], [*GATEWAY, "serve"])

@@ -5,10 +5,11 @@ on:
   push:
     paths:
       - .github/workflows/gateway-linux-arm64.yml
+      - .github/workflows/gateway-native-checks.yml
       - checks/gateway-linux-arm64/**
       - checks/gateway-quickstart/**
       - src/**
-      - tools/BlockPost.Quic/**
+      - tools/blockpost-tls/**
       - docs/LINUX-ARM64.md
 
 permissions:
@@ -16,37 +17,7 @@ permissions:
 
 jobs:
   gateway-linux-arm64:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.4'
-          cache: false
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Install native test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsqlite3-0 openssl
-
-      - name: Build and verify all three transports on native ARM64
-        run: |
-          test "$(uname -m)" = aarch64
-          test "$(go env GOARCH)" = arm64
-          dotnet --info
-          dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:UseAppHost=false --self-contained false -o "$RUNNER_TEMP/gateway"
-          (cd tools/BlockPost.Quic && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/BlockPost.Quic" .)
-          sqlite=$(ldconfig -p | awk '$1 == "libsqlite3.so.0" { path = $NF } END { print path }')
-          sqlite=$(realpath -e -- "$sqlite")
-          app="$RUNNER_TEMP/gateway/BlockPost.Gateway.dll"
-          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic"
-          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --wss
-          python3 -u checks/gateway-quickstart/run.py "$app" "$sqlite" --helper "$RUNNER_TEMP/BlockPost.Quic" --quic
+    uses: ./.github/workflows/gateway-native-checks.yml
+    with:
+      runner: ubuntu-24.04-arm
+      architecture: arm64

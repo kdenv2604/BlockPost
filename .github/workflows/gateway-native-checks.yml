@@ -1,0 +1,154 @@
+name: Gateway native checks
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      architecture:
+        type: string
+        required: true
+      extended:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.405'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: ${{ inputs.architecture }}
+      - name: Check the native runner and shared frameworks
+        env:
+          EXPECTED_ARCHITECTURE: ${{ inputs.architecture }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $runtime = dotnet --info
+          $runtime | Write-Output
+          if (-not ($runtime -match ('^\s*Architecture:\s*' + $env:EXPECTED_ARCHITECTURE + '\s*$'))) {
+            throw 'The installed .NET process has the wrong architecture.'
+          }
+          $frameworks = dotnet --list-runtimes
+          foreach ($framework in @('Microsoft.NETCore.App','Microsoft.AspNetCore.App')) {
+            if (-not ($frameworks -match ('^' + [regex]::Escape($framework) + ' 10\.0\.16 \['))) {
+              throw "Missing $framework 10.0.16."
+            }
+          }
+      - name: Prepare the Windows C compiler
+        if: runner.os == 'Windows'
+        env:
+          BUILD_ARCHITECTURE: ${{ inputs.architecture }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:BUILD_ARCHITECTURE -notin @('x64','arm64')) { throw 'Unexpected Windows architecture.' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -property installationPath
+          if (-not $vs) { throw 'Visual Studio Build Tools were not found.' }
+          $devcmd = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'
+          $setup = Join-Path $env:RUNNER_TEMP 'blockpost-msvc.cmd'
+          @"
+          @echo off
+          call "$devcmd" -arch=$env:BUILD_ARCHITECTURE -host_arch=x64 >nul
+          if errorlevel 1 exit /b 1
+          set
+          "@ | Set-Content -LiteralPath $setup -Encoding ascii
+          $variables = cmd /d /c $setup
+          foreach ($name in @('PATH','INCLUDE','LIB','LIBPATH')) {
+            $line = $variables | Where-Object { $_ -match ('^' + $name + '=') } | Select-Object -First 1
+            if (-not $line) { throw "MSVC did not initialize $name." }
+            $line >> $env:GITHUB_ENV
+          }
+      - name: Build and verify the native helper and SQLite
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $native = Join-Path $env:RUNNER_TEMP 'native-gateway'
+          if ($IsWindows) {
+            $gitTools = Join-Path $env:ProgramFiles 'Git/usr/bin'
+            if (-not (Get-Command gpg -ErrorAction SilentlyContinue) -and (Test-Path "$gitTools/gpg.exe")) {
+              $env:PATH += [IO.Path]::PathSeparator + $gitTools
+            }
+          }
+          python -B checks/gateway-quickstart/build-native.py --output-dir $native
+          $files = if ($IsWindows) { @('sqlite3.dll','openssl.exe','BlockPost.Quic.exe') }
+                   elseif ($IsMacOS) { @('libsqlite3.dylib','openssl','BlockPost.Quic') }
+                   else { @('libsqlite3.so.0','openssl','BlockPost.Quic') }
+          "BLOCKPOST_TEST_SQLITE=$(Join-Path $native $files[0])" >> $env:GITHUB_ENV
+          "BLOCKPOST_TEST_OPENSSL=$(Join-Path $native $files[1])" >> $env:GITHUB_ENV
+          "BLOCKPOST_TEST_HELPER=$(Join-Path $native $files[2])" >> $env:GITHUB_ENV
+          "OPENSSL_CONF=$(Join-Path $native 'openssl.cnf')" >> $env:GITHUB_ENV
+      - name: Build the Gateway and verify all three transports
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $output = Join-Path $env:RUNNER_TEMP 'gateway-app'
+          dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:Version=4.0.0 -p:BlockPostGatewayOnly=true -p:UseAppHost=false --self-contained false --artifacts-path "$env:RUNNER_TEMP/gateway-build" -o $output
+          $app = Join-Path $output 'BlockPost.Gateway.dll'
+          "BLOCKPOST_TEST_APP=$app" >> $env:GITHUB_ENV
+          foreach ($transport in @('', '--wss', '--quic')) {
+            $mode = @($transport | Where-Object { $_ })
+            python -u -B checks/gateway-quickstart/run.py $app $env:BLOCKPOST_TEST_SQLITE --helper $env:BLOCKPOST_TEST_HELPER --openssl $env:BLOCKPOST_TEST_OPENSSL @mode
+          }
+      - name: Verify rotation on each transport
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($transport in @('', '--wss', '--quic')) {
+            $mode = @($transport | Where-Object { $_ })
+            python -u -B checks/gateway-quickstart/run-rotation.py $env:BLOCKPOST_TEST_APP $env:BLOCKPOST_TEST_SQLITE --helper $env:BLOCKPOST_TEST_HELPER --openssl $env:BLOCKPOST_TEST_OPENSSL @mode
+          }
+      - name: Check Server admission and encrypted duplex transfer
+        if: inputs.extended
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet run --project checks/gateway-admission-check --configuration Release -- $env:BLOCKPOST_TEST_SQLITE
+          dotnet run --project checks/tunnel-pump-check --configuration Release
+      - name: Check HTTP Exchange and Pull through Gateway
+        if: inputs.extended
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $build = Join-Path $env:RUNNER_TEMP 'exchange-check'
+          dotnet build checks/pq-exchange-check -c Release --artifacts-path $build
+          $fixture = Join-Path $build 'bin/PqExchange.Check/release/PqExchange.Check.dll'
+          foreach ($transport in @('', '--wss', '--quic')) {
+            $mode = @($transport | Where-Object { $_ })
+            python -u -B checks/gateway-quickstart/run-exchange.py $env:BLOCKPOST_TEST_APP $env:BLOCKPOST_TEST_SQLITE --helper $env:BLOCKPOST_TEST_HELPER --openssl $env:BLOCKPOST_TEST_OPENSSL --fixture $fixture @mode
+          }
+      - name: Check SSH cutover and rollback
+        if: inputs.extended
+        run: python -B checks/ssh-cutover/test-cutover.py
+      - name: Verify the signed Linux installer
+        if: inputs.extended
+        shell: bash
+        run: |
+          set -eu
+          native=$(dirname "$BLOCKPOST_TEST_OPENSSL")
+          sudo install -m 0644 "$BLOCKPOST_TEST_SQLITE" /usr/local/lib/libsqlite3.so.0
+          sudo ldconfig
+          sudo chmod go-w /opt
+          sudo env "PATH=$native:$PATH" "OPENSSL_CONF=$OPENSSL_CONF" sh install.sh 4.0.0
+          test -f /opt/blockpost-gateway/BlockPost.Gateway.dll
+          test -x /opt/blockpost-gateway/quic/linux-x64/BlockPost.Quic
+          sudo -u blockpost-gateway grep -F '"sqliteLibrary": "/usr/local/lib/libsqlite3.so.0"' /etc/blockpost-gateway/exchange.json
+          sudo -u blockpost-gateway grep -Fx '[]' /etc/blockpost-gateway/trust.json
+          test -f /etc/systemd/system/blockpost-gateway.service

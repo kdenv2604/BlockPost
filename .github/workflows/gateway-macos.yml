@@ -1,0 +1,29 @@
+name: Gateway on native macOS
+
+on:
+  push:
+    paths:
+      - .github/workflows/gateway-macos.yml
+      - .github/workflows/gateway-native-checks.yml
+      - checks/gateway-quickstart/**
+      - src/**
+      - tools/blockpost-tls/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: macos-15-intel
+            architecture: x64
+          - host: macos-15
+            architecture: arm64
+    uses: ./.github/workflows/gateway-native-checks.yml
+    with:
+      runner: ${{ matrix.host }}
+      architecture: ${{ matrix.architecture }}
