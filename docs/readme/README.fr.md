@@ -10,7 +10,13 @@ BlockPost est une passerelle open source qui permet de placer rapidement des ser
 
 Le profil 4.0.0 est volontairement **à double hybridation** : l’établissement de clé combine ML-KEM-1024 et ECDHE P-384 éphémère avec `SecP384r1MLKEM1024`, tandis que l’authentification du pair exige à la fois le TLS mutuel ML-DSA-87 et une preuve ECDSA P-384 distincte, liée à la session. Les connexions externe et interne utilisent TLS 1.3 et l’unique suite `TLS_AES_256_GCM_SHA384`. Chaque négociation dérive de nouvelles clés de trafic. La reprise de session, les tickets et le 0-RTT sont désactivés. Le profil rejette RSA, P-256 et les versions antérieures du protocole.
 
-QUIC et TLS/TCP direct utilisent l’ALPN externe `blockpost-inner-stream/3`. WSS utilise l’ALPN `http/1.1` et accepte `GET /blockpost/v1/tunnel` avec une mise à niveau WebSocket HTTP/1.1 et l’en-tête exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Les autres requêtes reçoivent la page **BlockPost · 403 Forbidden** après la réussite de TLS. L’ALPN interne est `blockpost-inner/4` sur les trois transports.
+| Segment de connexion | ALPN |
+| --- | --- |
+| QUIC externe et TLS/TCP direct | `blockpost-inner-stream/3` |
+| WSS externe | `http/1.1` |
+| TLS interne pour tous les transports | `blockpost-inner/4` |
+
+WSS n’accepte que `GET /blockpost/v1/tunnel` avec une mise à niveau WebSocket en HTTP/1.1 et l’en-tête exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Après une négociation TLS réussie, les autres requêtes reçoivent la page **BlockPost · 403 Forbidden**.
 
 L’identité `BPI4` associe une clé ML-DSA-87 vérifiée par TLS mutuel à une clé ECDSA P-384 distincte, qui signe une preuve liée à la session. Pour la rotation, les pairs peuvent épingler la racine SLH-DSA-SHAKE-256s `BPR1`. Une déclaration signée par cette racine rattache l’identité opérationnelle `BPI4` pour une durée limitée. L’empreinte `SHA384:` couvre l’intégralité de l’identité. Les bibliothèques tierces peuvent prendre en charge d’autres algorithmes. La passerelle impose ce profil lors de la négociation et de la vérification d’identité. [Protocole](../protocol.md)
 

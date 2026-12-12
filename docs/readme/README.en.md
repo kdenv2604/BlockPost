@@ -14,7 +14,13 @@ Application → local CONNECT → QUIC / WSS / TLS/TCP → remote Gateway → au
 
 The 4.0.0 profile is deliberately **double hybrid**: key establishment combines ML-KEM-1024 with ephemeral P-384 ECDHE in `SecP384r1MLKEM1024`, while peer authentication requires both ML-DSA-87 mutual TLS and a separate session-bound ECDSA P-384 proof. Outer and inner connections use TLS 1.3 and the sole cipher suite `TLS_AES_256_GCM_SHA384`. Each handshake derives fresh traffic keys. Session resumption, tickets, and 0-RTT are disabled. The profile rejects RSA, P-256, and earlier wire versions.
 
-QUIC and direct TLS/TCP use outer ALPN `blockpost-inner-stream/3`. WSS uses outer ALPN `http/1.1` and accepts `GET /blockpost/v1/tunnel` with an HTTP/1.1 WebSocket upgrade and the exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Other requests receive the **BlockPost · 403 Forbidden** page after successful TLS. The inner ALPN is `blockpost-inner/4` on all carriers.
+| Connection segment | ALPN |
+| --- | --- |
+| Outer QUIC and direct TLS/TCP | `blockpost-inner-stream/3` |
+| Outer WSS | `http/1.1` |
+| Inner TLS for all transports | `blockpost-inner/4` |
+
+WSS accepts only `GET /blockpost/v1/tunnel` with an HTTP/1.1 WebSocket upgrade and the exact `Sec-WebSocket-Protocol: blockpost-inner-stream-v3` header. Other requests receive the **BlockPost · 403 Forbidden** page after a successful TLS handshake.
 
 The `BPI4` identity combines an ML-DSA-87 key proven in mutual TLS with a separate P-384 ECDSA key that signs a proof bound to the session. For key rotation, peers can pin the SLH-DSA-SHAKE-256s root `BPR1`. Its signed binding links the root to the current `BPI4` for a limited time. The `SHA384:` fingerprint covers the complete identity. Third-party libraries may support other algorithms. The Gateway handshake and identity checks enforce this profile. [Protocol](../protocol.md)
 

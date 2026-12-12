@@ -10,7 +10,13 @@ BlockPost ist ein Open-Source-Gateway, das bestehende TCP-Dienste schnell über 
 
 Das Profil 4.0.0 ist bewusst **doppelt hybrid**: Der Schlüsselaustausch kombiniert ML-KEM-1024 mit ephemeralem P-384-ECDHE über `SecP384r1MLKEM1024`; zur Peer-Authentisierung sind sowohl ML-DSA-87 in gegenseitigem TLS als auch ein separater, sitzungsgebundener ECDSA-P-384-Nachweis erforderlich. Äußere und innere Verbindungen verwenden TLS 1.3 und ausschließlich `TLS_AES_256_GCM_SHA384`. Jeder Handshake leitet neue Verkehrsschlüssel ab. Sitzungswiederaufnahme, Tickets und 0-RTT sind deaktiviert. Das Profil weist RSA, P-256 und frühere Protokollversionen zurück.
 
-QUIC und direktes TLS/TCP verwenden außen ALPN `blockpost-inner-stream/3`. WSS verwendet ALPN `http/1.1` und akzeptiert `GET /blockpost/v1/tunnel` mit einem HTTP/1.1-WebSocket-Upgrade und exakt `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Andere Anfragen erhalten nach erfolgreichem TLS die Seite **BlockPost · 403 Forbidden**. Der innere ALPN lautet für alle Transporte `blockpost-inner/4`.
+| Verbindungsabschnitt | ALPN |
+| --- | --- |
+| Äußeres QUIC und direktes TLS/TCP | `blockpost-inner-stream/3` |
+| Äußeres WSS | `http/1.1` |
+| Inneres TLS für alle Transporte | `blockpost-inner/4` |
+
+WSS akzeptiert nur `GET /blockpost/v1/tunnel` mit einem HTTP/1.1-WebSocket-Upgrade und exakt dem Header `Sec-WebSocket-Protocol: blockpost-inner-stream-v3`. Andere Anfragen erhalten nach erfolgreichem TLS-Handshake die Seite **BlockPost · 403 Forbidden**.
 
 Die Identität `BPI4` umfasst einen ML-DSA-87-Schlüssel für die gegenseitige TLS-Authentisierung und einen separaten ECDSA-P-384-Schlüssel für einen an die Sitzung gebundenen Nachweis. Für die Schlüsselrotation können Gegenstellen die SLH-DSA-SHAKE-256s-Stammidentität `BPR1` hinterlegen. Ihre Signatur bindet die aktuelle `BPI4` zeitlich begrenzt an die Stammidentität. Der vollständige Fingerabdruck `SHA384:` umfasst alle Bytes der Identität. Bibliotheken von Drittanbietern können weitere Algorithmen unterstützen. Der Gateway erzwingt dieses Profil für Handshake und Identitätsprüfung. [Protokoll](../protocol.md)
 

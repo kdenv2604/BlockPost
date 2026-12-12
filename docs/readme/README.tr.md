@@ -10,7 +10,13 @@ BlockPost, mevcut TCP hizmetlerini güvenilen düğümler arasında hızla şifr
 
 4.0.0 profili bilinçli olarak **çift hibrittir**: anahtar kurulumu `SecP384r1MLKEM1024` içinde ML-KEM-1024 ile geçici P-384 ECDHE'yi birleştirir; eş kimlik doğrulaması ise hem karşılıklı TLS'de ML-DSA-87'yi hem de oturuma bağlı ayrı bir ECDSA P-384 kanıtını gerektirir. Dış ve iç bağlantılar TLS 1.3 ve tek şifre takımı `TLS_AES_256_GCM_SHA384` kullanır. Her el sıkışması yeni trafik anahtarları üretir. Oturum sürdürme, oturum biletleri ve 0-RTT kapalıdır. Profil RSA, P-256 ve önceki protokol sürümlerini reddeder.
 
-QUIC ve doğrudan TLS/TCP bağlantılarında dış ALPN `blockpost-inner-stream/3` değerini alır. WSS, `http/1.1` ALPN’sini kullanır ve HTTP/1.1 WebSocket yükseltmesi içeren `GET /blockpost/v1/tunnel` isteğini tam olarak `Sec-WebSocket-Protocol: blockpost-inner-stream-v3` başlığıyla kabul eder. Diğer istekler TLS başarıyla kurulduktan sonra **BlockPost · 403 Forbidden** sayfasını alır. Üç taşıma yönteminin iç ALPN değeri `blockpost-inner/4` olarak belirlenmiştir.
+| Bağlantı bölümü | ALPN |
+| --- | --- |
+| Dış QUIC ve doğrudan TLS/TCP | `blockpost-inner-stream/3` |
+| Dış WSS | `http/1.1` |
+| Tüm taşıma protokolleri için iç TLS | `blockpost-inner/4` |
+
+WSS yalnızca HTTP/1.1 WebSocket yükseltmesi içeren ve `Sec-WebSocket-Protocol: blockpost-inner-stream-v3` başlığıyla birebir eşleşen `GET /blockpost/v1/tunnel` isteğini kabul eder. TLS el sıkışması başarıyla tamamlandıktan sonra diğer isteklere **BlockPost · 403 Forbidden** sayfası döndürülür.
 
 `BPI4` kimliği, karşılıklı TLS ile doğrulanan ML-DSA-87 anahtarını ve oturuma bağlı bir kanıtı imzalayan ayrı bir ECDSA P-384 anahtarını bir araya getirir. Anahtar yenilemesi için eşler SLH-DSA-SHAKE-256s kök kimliği `BPR1` değerini sabitleyebilir. Kökün imzaladığı bağlama, geçerli `BPI4` kimliğini sınırlı bir süre için doğrular. `SHA384:` parmak izi kimliğin tüm baytlarını kapsar. Üçüncü taraf kitaplıklar başka algoritmaları destekleyebilir. Ağ geçidi el sıkışma ve kimlik doğrulamasında bu profili uygular. [Protokol](../protocol.md)
 
