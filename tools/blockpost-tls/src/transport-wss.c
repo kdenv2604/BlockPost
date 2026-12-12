@@ -131,11 +131,19 @@ static int send_forbidden(struct bp_tls_relay *relay, uint64_t deadline, int *na
         "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
         "style-src 'sha256-D8bXthgdAsJv30tH/0azoOQYxKX9Ofl3S4+vlLdgu4g='\r\n"
         "Content-Length: %zu\r\nConnection: close\r\n\r\n", sizeof(forbidden_body) - 1U);
-    return count > 0 && (size_t)count < sizeof(header)
-        && bp_tls_relay_write_all(relay, header, (size_t)count, deadline, native_error) == BP_NET_OK
-        && bp_tls_relay_write_all(relay, forbidden_body, sizeof(forbidden_body) - 1U,
-                                  deadline, native_error) == BP_NET_OK
-        && bp_tls_relay_close_write(relay, deadline, native_error) == BP_NET_OK;
+    if (count <= 0 || (size_t)count >= sizeof(header)
+        || bp_tls_relay_write_all(relay, header, (size_t)count, deadline, native_error) != BP_NET_OK
+        || bp_tls_relay_write_all(relay, forbidden_body, sizeof(forbidden_body) - 1U,
+                                  deadline, native_error) != BP_NET_OK
+        || bp_tls_relay_close_write(relay, deadline, native_error) != BP_NET_OK)
+        return 0;
+
+    /* Встречный close_notify может прийти уже после отправки нашего. Закрытие TCP
+     * с непрочитанным alert может сбросить соединение до доставки всего 403. */
+    unsigned char unexpected_byte;
+    size_t received = 0;
+    return bp_tls_relay_read_some(relay, &unexpected_byte, sizeof(unexpected_byte), &received,
+                                  deadline, native_error) == BP_NET_EOF;
 }
 
 struct wss_peer {

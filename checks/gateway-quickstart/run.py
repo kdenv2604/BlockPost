@@ -260,8 +260,10 @@ class Gateway:
                                     input=request, capture_output=True, timeout=12)
             assert result.returncode == 0 and result.stdout[:1] == b"\x00", result
             response = result.stdout[1:]
-            assert response.split(b"\r\n", 1)[0].split()[1] == b"403"
-            assert b"<h1>BlockPost</h1>" in response
+            header, separator, body = response.partition(b"\r\n\r\n")
+            assert separator and header.split(b"\r\n", 1)[0].split()[1] == b"403", response
+            assert f"Content-Length: {len(body)}".encode("ascii") in header.split(b"\r\n"), response
+            assert b"<h1>BlockPost</h1>" in body, response
 
     def check_classical_exchange_rejected(self):
         # Отрицательный клиент проверяет, что шлюз требует согласованную гибридную группу.
