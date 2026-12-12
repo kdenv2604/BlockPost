@@ -6,6 +6,7 @@ import hashlib
 import json
 import socket
 import subprocess
+import sys
 import tempfile
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -85,7 +86,10 @@ def expect_command_failure(gateway, *args, error_type):
 
 def run(args):
     with ExitStack() as cleanup:
-        root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="bp-rotation-"))).resolve()
+        # На macOS вложенный путь control-сокета должен уместиться в sun_path.
+        temp_parent = "/private/tmp" if sys.platform == "darwin" else None
+        temp_dir = tempfile.TemporaryDirectory(prefix="bp-rotation-", dir=temp_parent)
+        root = Path(cleanup.enter_context(temp_dir)).resolve()
         first_backend, second_backend = (cleanup.enter_context(Backend()) for _ in range(2))
         ports = reserve_ports(6)
         first = Gateway(root / "a", args, first_backend, "route-a", ports[:3])

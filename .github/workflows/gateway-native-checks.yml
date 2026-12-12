@@ -51,7 +51,6 @@ jobs:
               throw "Missing $framework 10.0.16."
             }
           }
-          if ($IsMacOS) { 'TMPDIR=/tmp' >> $env:GITHUB_ENV }
       - name: Prepare the Windows C compiler
         if: runner.os == 'Windows'
         env:
