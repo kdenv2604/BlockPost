@@ -114,6 +114,8 @@ def main():
     env = os.environ.copy()
     if system == "Darwin":
         env["MACOSX_DEPLOYMENT_TARGET"] = MACOS_MINIMUM
+        # GnuPG's private agent socket has a short Unix-domain path limit.
+        env["TMPDIR"] = "/tmp"
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="blockpost-native-", dir=output.parent) as temp:

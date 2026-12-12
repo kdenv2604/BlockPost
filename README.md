@@ -45,14 +45,21 @@ WSS принимает только `GET /blockpost/v1/tunnel` с HTTP/1.1 WebSo
 
 ## Сборка и развёртывание
 
-В [выпуске 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) доступны пакеты для Windows, Linux и macOS на x64 и ARM64, а также для FreeBSD i386, x64 и ARM64. [Установка FreeBSD](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Для запуска нужны .NET и ASP.NET Core Runtime не ниже 10.0.16, SQLite 3.54.1 или новее с поддержкой мьютексов и нативный помощник `BlockPost.Quic` для архитектуры узла.
+Выберите подписанный архив для своей ОС и архитектуры в [выпуске 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0). Перед распаковкой проверьте обе подписи `SHA384SUMS` (ML-DSA-87 и SLH-DSA-SHAKE-256s) доверенными открытыми ключами выпуска, затем сверьте SHA-384 архива.
 
-На FreeBSD узнайте архитектуру командой `uname -m` (`i386` → `i386`, `amd64` → `x64`, `arm64` → `arm64`) и используйте соответствующий пакет со штатным установщиком (`install-freebsd.sh`). На ARM64 оставляйте системный буфер TCP для отправки. В проверке FreeBSD 15.1 ARM64 он составлял 49 032 байта. [Рантаймы .NET и ASP.NET Core 10.0.16](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
+Для запуска нужны .NET и ASP.NET Core Runtime версии 10.0.16 или новее и SQLite 3.54.1 или новее с поддержкой мьютексов. Архив содержит нативный помощник `BlockPost.Quic` для своей архитектуры.
+
+- **Windows x64/ARM64.** Установите обе среды выполнения и SQLite отдельно. [Установка](docs/WINDOWS.md)
+- **Linux x64/ARM64.** Требуется glibc 2.34 или новее. Для `sudo sh install.sh 4.0.0` заранее установите обе среды выполнения, SQLite, systemd и OpenSSL 3.5 или новее. Запускайте скрипт из доверенной копии репозитория. [Установка](docs/DEPLOY.md)
+- **macOS.** Установите обе среды выполнения и SQLite отдельно. Архив ARM64 для Apple Silicon требует macOS 27 или новее. Опубликованный архив x64 также требует macOS 27 и непригоден для Intel Mac. [Установка](docs/MACOS.md)
+- **FreeBSD.** Используйте штатный установщик из доверенной копии репозитория выпуска (FreeBSD 14.5 i386 или 15.1 x64/ARM64). Он проверит архив, загрузит проверенные среды выполнения 10.0.16 и установит комплектную SQLite 3.55.0. На ARM64 сохраните системный размер буфера отправки TCP. [Установка](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md)
+
+Для автоматической локальной проверки двух тестовых шлюзов используйте [демо Docker Compose](demo/README.md). При первом подключении рабочих шлюзов сверяйте и подтверждайте их отпечатки по доверенному каналу, как описано выше.
 
 Соберите Gateway с .NET SDK 10.0.405 или новее. Для нативного помощника используется закреплённая OpenSSL 4.1.1 со статической линковкой. [Сборка нативного помощника](tools/blockpost-tls/OPENSSL-SOURCE.md)
 
 ```sh
-dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true
+dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:Version=4.0.0 -o ./app
 ```
 
 [Руководство по развёртыванию](docs/DEPLOY.md) · [Лимит до 64 одновременных туннелей](docs/DEPLOY.md#gateway-capacity) · [Linux ARM64](docs/LINUX-ARM64.md) · [FreeBSD](docs/FREEBSD.md) · [Windows](docs/WINDOWS.md) · [Перенос SSH за Gateway](docs/SSH-CUTOVER.ru.md)

@@ -33,11 +33,18 @@ To migrate to 4.0.0, update both peers, reissue their transport certificates, ru
 
 ## Build and deploy
 
-[Release 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) provides packages for Windows, Linux and macOS on x64 and ARM64, plus FreeBSD i386, x64, and ARM64. [FreeBSD installation](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Gateway requires .NET and ASP.NET Core Runtime 10.0.16 or newer, SQLite 3.54.1 or newer with mutex support, and the native helper for the host architecture.
+Choose the signed archive for your OS and architecture from [release 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0). Before extracting it, use the trusted release keys to verify both signatures on `SHA384SUMS` (ML-DSA-87 and SLH-DSA-SHAKE-256s), then check the archive’s SHA-384 digest.
 
-On FreeBSD, run `uname -m` (`i386` → `i386`, `amd64` → `x64`, `arm64` → `arm64`) and use the matching package with the release installer (`install-freebsd.sh`). On ARM64, keep the system TCP send buffer. The FreeBSD 15.1 ARM64 test used the system default of 49,032 bytes. [.NET and ASP.NET Core 10.0.16 runtimes](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
+Gateway requires the .NET and ASP.NET Core runtimes, version 10.0.16 or later, and SQLite 3.54.1 or later with mutex support. The archive includes the native `BlockPost.Quic` helper for its architecture.
 
-Build Gateway with .NET SDK 10.0.405 or newer and `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. The native helper statically links the pinned OpenSSL 4.1.1 build. Gateway stores private keys in SQLite records encrypted with AES-256-GCM and uses a separate unlock key. [Build the native helper](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
+- **Windows x64/ARM64.** Install both runtimes and SQLite separately. [Installation](../WINDOWS.md)
+- **Linux x64/ARM64.** Requires glibc 2.34 or later. Before running `sudo sh install.sh 4.0.0`, install both runtimes, SQLite, systemd and OpenSSL 3.5 or later. Run the script from a trusted checkout. [Installation](../DEPLOY.md)
+- **macOS.** Install both runtimes and SQLite separately. The ARM64 archive for Apple Silicon requires macOS 27 or later. The published x64 archive also requires macOS 27 and cannot run on Intel Macs. [Installation](../MACOS.md)
+- **FreeBSD.** Use the installer from a trusted checkout of the release (FreeBSD 14.5 i386 or 15.1 x64/ARM64). It verifies the archive, downloads the verified 10.0.16 runtimes and installs the bundled SQLite 3.55.0. On ARM64, keep the system TCP send buffer size. [Installation](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md)
+
+Use the [Docker Compose demo](../../demo/README.md) for an automated local check between two test gateways. For the first connection between production gateways, compare and approve their fingerprints over a trusted channel as described above.
+
+Build Gateway with .NET SDK 10.0.405 or newer and `dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:Version=4.0.0 -o ./app`. The native helper statically links the pinned OpenSSL 4.1.1 build. Gateway stores private keys in SQLite records encrypted with AES-256-GCM and uses a separate unlock key. [Build the native helper](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
 [Deployment guide](../DEPLOY.md) · [Configure up to 64 concurrent tunnels](../DEPLOY.md#gateway-capacity) · [Move SSH behind BlockPost](../SSH-CUTOVER.md)
 

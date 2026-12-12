@@ -76,6 +76,14 @@ jobs:
             if (-not $line) { throw "MSVC did not initialize $name." }
             $line >> $env:GITHUB_ENV
           }
+      - name: Install NASM for OpenSSL on Windows x64
+        if: runner.os == 'Windows' && inputs.architecture == 'x64'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nasm --version=3.2.0 --yes --no-progress
+          $installed = Join-Path $env:ProgramFiles 'NASM'
+          if (Test-Path "$installed/nasm.exe") { $installed >> $env:GITHUB_PATH }
       - name: Build and verify the native helper and SQLite
         run: |
           $ErrorActionPreference = 'Stop'

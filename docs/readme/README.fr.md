@@ -29,11 +29,18 @@ Pour passer à la version 4.0.0, mettez à jour les deux pairs, réémettez leur
 
 ## Compiler et déployer
 
-La [version 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) propose des paquets pour Windows, Linux et macOS en x64 et ARM64, ainsi que pour FreeBSD i386, x64 et ARM64. [Installation sous FreeBSD](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). La passerelle nécessite .NET et ASP.NET Core Runtime 10.0.16 ou ultérieur, SQLite 3.54.1 ou ultérieur avec prise en charge des mutex, ainsi que l’utilitaire natif adapté à l’architecture.
+Choisissez l’archive signée correspondant à votre système et à votre architecture dans la [version 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0). Avant l’extraction, vérifiez les deux signatures de `SHA384SUMS` (ML-DSA-87 et SLH-DSA-SHAKE-256s) à l’aide des clés de confiance de la version, puis vérifiez la somme SHA-384 de l’archive.
 
-Sous FreeBSD, utilisez `uname -m` (`i386` → `i386`, `amd64` → `x64`, `arm64` → `arm64`) pour connaître l’architecture, puis installez le paquet correspondant avec le programme d’installation de la version (`install-freebsd.sh`). Sur ARM64, conservez la taille du tampon d’envoi TCP définie par le système. Lors de l’essai sur FreeBSD 15.1 ARM64, elle était de 49 032 octets. [Environnements d’exécution .NET et ASP.NET Core 10.0.16](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
+La passerelle requiert les environnements d’exécution .NET et ASP.NET Core à partir de la version 10.0.16 et SQLite 3.54.1 ou ultérieur avec prise en charge des mutex. L’archive contient l’utilitaire natif `BlockPost.Quic` pour l’architecture correspondante.
 
-Compilez la passerelle avec le SDK .NET 10.0.405 ou ultérieur et `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. L’utilitaire natif lie statiquement la version OpenSSL 4.1.1 fixée par le projet. La passerelle chiffre ses clés privées dans SQLite avec AES-256-GCM et conserve séparément la clé de déchiffrement. [Compiler l’utilitaire natif](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
+- **Windows x64/ARM64.** Installez séparément les deux environnements d’exécution et SQLite. [Installation](../WINDOWS.md)
+- **Linux x64/ARM64.** Requiert glibc 2.34 ou ultérieur. Avant d’exécuter `sudo sh install.sh 4.0.0`, installez les deux environnements d’exécution, SQLite, systemd et OpenSSL 3.5 ou ultérieur. Exécutez le script depuis une copie de confiance du dépôt. [Installation](../DEPLOY.md)
+- **macOS.** Installez séparément les deux environnements d’exécution et SQLite. L’archive ARM64 pour Apple Silicon requiert macOS 27 ou ultérieur. L’archive x64 publiée requiert également macOS 27 et ne peut pas fonctionner sur les Mac Intel. [Installation](../MACOS.md)
+- **FreeBSD.** Utilisez le script d’installation d’une copie de confiance de la version (FreeBSD 14.5 i386 ou 15.1 x64/ARM64). Il vérifie l’archive, télécharge les environnements vérifiés 10.0.16 et installe SQLite 3.55.0 fourni avec l’archive. Sur ARM64, conservez la taille du tampon d’envoi TCP définie par le système. [Installation](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md)
+
+La [démo Docker Compose](../../demo/README.md) vérifie automatiquement deux passerelles de test en local. Lors de la première connexion entre deux passerelles de production, comparez et validez leurs empreintes par un canal de confiance, comme indiqué ci-dessus.
+
+Compilez la passerelle avec le SDK .NET 10.0.405 ou ultérieur et `dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:Version=4.0.0 -o ./app`. L’utilitaire natif lie statiquement la version OpenSSL 4.1.1 fixée par le projet. La passerelle chiffre ses clés privées dans SQLite avec AES-256-GCM et conserve séparément la clé de déchiffrement. [Compiler l’utilitaire natif](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 
 [Guide de déploiement](../DEPLOY.md) · [Configurer jusqu’à 64 tunnels simultanés](../DEPLOY.md#gateway-capacity)
 

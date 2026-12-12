@@ -75,9 +75,12 @@ def assert_denied(gateway, partner, backend):
     assert backend.requests == requests, "Заблокированное поколение дошло до приложения"
 
 
-def expect_command_failure(gateway, *args, expected):
+def expect_command_failure(gateway, *args, error_type):
     result = subprocess.run([*gateway.launch, *args], env=gateway.env, capture_output=True, timeout=8)
-    assert result.returncode != 0 and expected in result.stderr, (args, result.stderr)
+    expected = f"BLOCKPOST_GATEWAY_FAILED type={error_type} ".encode("ascii")
+    assert result.returncode == 1 and not result.stdout and result.stderr.startswith(expected), (
+        args, result.returncode, result.stdout, result.stderr
+    )
 
 
 def run(args):
@@ -94,7 +97,7 @@ def run(args):
         invalid = json.loads((first.directory / "exchange.json").read_text(encoding="utf-8"))
         invalid["identityLifetimeDays"] = 367
         write_json(first.directory / "exchange.json", invalid)
-        expect_command_failure(first, "identity", "status", expected="Проверьте".encode("utf-8"))
+        expect_command_failure(first, "identity", "status", error_type="InvalidDataException")
         first.configure_identity_policy(90, 120)
 
         now = datetime.now(timezone.utc)
@@ -103,9 +106,9 @@ def run(args):
         too_far_first = (now + timedelta(days=121)).strftime("%Y-%m-%dT%H:%M:%SZ")
         too_far_second = (now + timedelta(days=367)).strftime("%Y-%m-%dT%H:%M:%SZ")
         expect_command_failure(first, "identity", "init-root", "incoming", "--not-after", too_far_first,
-                               expected="120 дней".encode("utf-8"))
+                               error_type="ArgumentOutOfRangeException")
         expect_command_failure(second, "identity", "init-root", "incoming", "--not-after", too_far_second,
-                               expected="366 дней".encode("utf-8"))
+                               error_type="ArgumentOutOfRangeException")
         first_roots = init_roots(first, first_not_after)
         second_roots = init_roots(second, second_not_after)
         assert "state=current" in first.call("identity", "status", "incoming")
@@ -129,7 +132,7 @@ def run(args):
             assert_denied(first, second, second_backend)
             print("PASS Минимум 2 закрыл туннель поколения 1 в одном направлении, обратный остался рабочим", flush=True)
 
-            assert change_identity(second, "rotate", "incoming", 2, not_after) == (
+            assert change_identity(second, "rotate", "incoming", 2, second_not_after) == (
                 second_incoming_root, second_incoming_fingerprint
             )
             assert second.read_identities() == {direction: pair[0] for direction, pair in second_roots.items()}
@@ -153,7 +156,7 @@ def run(args):
         connect(second, first.authority, 200)
         print("PASS Отзыв сохранился после перезапуска, обратный маршрут работает", flush=True)
 
-        assert change_identity(second, "rotate", "outgoing", 2, not_after) == second_roots["outgoing"]
+        assert change_identity(second, "rotate", "outgoing", 2, second_not_after) == second_roots["outgoing"]
         assert_denied(first, second, second_backend)
         connect(second, first.authority, 200)
         print("PASS Исходящий ключ отдельно сменился с поколения 1 на 2, входящий остался отозван", flush=True)
