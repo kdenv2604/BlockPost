@@ -1,4 +1,4 @@
-"""Проверка локального CONNECT с учётными данными и без них."""
+"""Verify local CONNECT with and without proxy credentials."""
 
 import argparse
 import base64
@@ -78,7 +78,7 @@ def run(args):
         credential_file.chmod(0o600)
         credential_file.write_bytes(token + b"\n")
         credential_file.chmod(0o400)
-        print("PASS Нет файла или base64url неканоничен — прокси не запускается", flush=True)
+        print("PASS The proxy refused to start with a missing credential file or non-canonical Base64url", flush=True)
 
         first.start()
         second.start()
@@ -89,18 +89,18 @@ def run(args):
         authorization = b"Proxy-Authorization: Basic " + basic(token) + b"\r\n"
         request(first, second.authority, 400, authorization, authorization.lower())
         assert second_backend.requests == 0
-        print("PASS Без токена или с неверным токеном 407; повтор заголовка 400; upstream не вызван", flush=True)
+        print("PASS Missing or invalid tokens returned 407. A duplicate header returned 400. Neither reached the upstream", flush=True)
 
         request(first, second.authority, 200, authorization)
         connect(second, first.authority, 200)
-        print("PASS Верный токен 200 и двусторонняя передача; без настройки прежний CONNECT работает", flush=True)
+        print("PASS A valid token returned 200 and passed data in both directions. CONNECT also worked without proxy authentication configured", flush=True)
 
         paths = [root / name / "serve.log" for name in ("a", "b")]
         paths.extend(root.glob("*/journal/*.jsonl"))
         for path in paths:
             contents = path.read_bytes()
-            assert token not in contents and basic(token) not in contents, "Токен обнаружен в журнале"
-        print("PASS Токен и его Basic-представление отсутствуют в логах", flush=True)
+            assert token not in contents and basic(token) not in contents, "The token appeared in the log"
+        print("PASS The logs contained neither the token nor its Basic authentication form", flush=True)
 
 
 if __name__ == "__main__":

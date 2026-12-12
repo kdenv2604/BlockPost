@@ -1,4 +1,4 @@
-"""Проверка HTTP Exchange и Pull через подлинный шлюз BlockPost на loopback."""
+"""Verify HTTP Exchange and Pull through BlockPost Gateway on loopback."""
 
 import argparse
 import http.client
@@ -51,7 +51,7 @@ def exchange_fixture(args, root, port, proxy, authority):
                 if line == marker:
                     return
             details = "\n".join(history)
-            raise RuntimeError(f"Ожидалось {marker}: {details}\n{log.read_text(encoding='utf-8')}")
+            raise RuntimeError(f"Expected {marker}: {details}\n{log.read_text(encoding='utf-8')}")
 
         def check(action, marker):
             process.stdin.write(action + "\n")
@@ -64,7 +64,7 @@ def exchange_fixture(args, root, port, proxy, authority):
             process.stdin.write("quit\n")
             process.stdin.flush()
             if process.wait(timeout=10) != 0:
-                raise RuntimeError(f"Стенд Exchange завершился с ошибкой: {log.read_text(encoding='utf-8')}")
+                raise RuntimeError(f"The Exchange fixture exited with an error: {log.read_text(encoding='utf-8')}")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -94,7 +94,7 @@ def reject_reserve_connection(listener):
     except TimeoutError:
         return
     with connection:
-        raise AssertionError("Ошибка проверки ключа открыла соединение с запасным TCP")
+        raise AssertionError("Key verification failure triggered a connection to the TCP fallback")
 
 
 def check_plain_http(proxy, application_port):
@@ -134,7 +134,7 @@ def run(args):
         sender.start()
         check("positive", "PQ_EXCHANGE_POSITIVE_PASS")
         check_plain_http(sender.proxy, application_port)
-        print("PASS HTTP Exchange, Pull и обычный HTTP прошли по закреплённому маршруту с исходными байтами", flush=True)
+        print("PASS HTTP Exchange, Pull, and plain HTTP kept their original bytes through the pinned route", flush=True)
 
         sender.stop()
         wrong_peer.start()
@@ -152,12 +152,12 @@ def run(args):
             sender.stop()
             if reserve_port is not None:
                 reject_reserve_connection(reserve)
-        print("PASS Чужой ключ шлюза закрыл маршрут до доставки HTTP", flush=True)
+        print("PASS A different Gateway key blocked the route before HTTP reached the upstream", flush=True)
 
         # Адрес CONNECT совпадает с адресом живого приложения. Обращение напрямую
         # после отказа локального шлюза будет видно по счётчикам HTTP-сервиса.
         check("negative", "PQ_EXCHANGE_NEGATIVE_PASS")
-        print("PASS При отключённом локальном шлюзе запросы не ушли напрямую", flush=True)
+        print("PASS Requests did not bypass the stopped local Gateway", flush=True)
 
 
 if __name__ == "__main__":
@@ -167,7 +167,7 @@ if __name__ == "__main__":
     parser.add_argument("--helper", required=True, type=Path)
     parser.add_argument("--fixture", required=True, type=Path)
     parser.add_argument("--dotnet", default="dotnet")
-    parser.add_argument("--openssl", help="OpenSSL 3.5+ для независимой генерации сертификатов ML-DSA-87")
+    parser.add_argument("--openssl", help="OpenSSL 3.5+ executable for independent ML-DSA-87 certificate generation")
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--quic", action="store_true")
     transport.add_argument("--wss", action="store_true")

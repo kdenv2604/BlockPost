@@ -1,4 +1,4 @@
-"""Проверка быстрого старта публичного Gateway на loopback без общего УЦ."""
+"""Verify two Gateways on loopback without a shared certificate authority."""
 
 import argparse
 import base64
@@ -59,20 +59,20 @@ def create_carrier_certificate(args, certificate, private_key, host=HOST):
 
 def parse_bpi4(encoded):
     identity = base64.b64decode(encoded, validate=True)
-    assert base64.b64encode(identity).decode("ascii") == encoded, "Неканонический Base64 идентичности"
+    assert base64.b64encode(identity).decode("ascii") == encoded, "Non-canonical Base64 identity"
     expected_length, prefix = BPI4_SPKIS[0]
-    assert identity.startswith(b"BPI4") and len(identity) == 2742, "Неверная магия или размер BPI4"
+    assert identity.startswith(b"BPI4") and len(identity) == 2742, "Invalid BPI4 header or length"
     length = int.from_bytes(identity[4:6], "big")
     key = identity[6:6 + length]
     assert length == expected_length and len(key) == length and key.startswith(prefix), \
-        "Неканонический ML-DSA-87 SPKI в BPI4"
+        "Non-canonical ML-DSA-87 SPKI in BPI4"
     offset = 6 + length
     expected_length, prefix = BPI4_SPKIS[1]
     length = int.from_bytes(identity[offset:offset + 2], "big")
     offset += 2
     key2 = identity[offset:offset + length]
-    assert length == expected_length and len(key2) == length and key2.startswith(prefix), "Неканонический P-384 SPKI в BPI4"
-    assert offset + length == len(identity), "Лишние байты в BPI4"
+    assert length == expected_length and len(key2) == length and key2.startswith(prefix), "Non-canonical P-384 SPKI in BPI4"
+    assert offset + length == len(identity), "Unexpected trailing bytes in BPI4"
     return identity, (key, key2)
 
 
@@ -299,7 +299,7 @@ class Gateway:
             else:
                 service.kill()
             service.wait(timeout=3)
-            raise RuntimeError("Gateway не завершился штатно после запроса остановки.")
+            raise RuntimeError("The Gateway did not shut down after the stop request.")
         finally:
             self.process = None
         if os.name != "nt" and service.returncode != 0:
@@ -311,7 +311,7 @@ def exact(stream, length):
     result = bytearray()
     while len(result) != length:
         part = stream.recv(length - len(result))
-        assert part, "Соединение закрылось до конца сообщения"
+        assert part, "The connection closed before the message was complete"
         result.extend(part)
     return result
 
@@ -367,8 +367,8 @@ def check_carrier_name_and_no_fallback(args, first, second, spare, backend):
                               capture_output=True, timeout=12)
     assert rejected.returncode != 0 and rejected.stdout == b"\x02", rejected
     connect(first, second.authority, 502)
-    assert backend.requests == requests, "Отказ проверки TLS ошибочно запустил запасной TCP"
-    print("PASS Неверный SAN сертификата WSS остановил попытку без перехода на проверенный TCP", flush=True)
+    assert backend.requests == requests, "TLS verification failure triggered TCP fallback"
+    print("PASS A WSS certificate SAN mismatch stopped the connection without TCP fallback", flush=True)
 
 
 def check_pending(gateway, partner, *directions):
@@ -383,7 +383,7 @@ def run(args):
     version = command(args.openssl, "version")
     release = re.match(r"OpenSSL (\d+)\.(\d+)\.", version)
     if release is None or tuple(map(int, release.groups())) < (3, 5):
-        raise RuntimeError(f"Для стендового сертификата требуется OpenSSL 3.5 или новее. Получен {version}")
+        raise RuntimeError(f"OpenSSL 3.5 or later is required for test certificates. Detected {version}")
     helper_version = command(args.helper, "--version")
     assert f"profile={TLS_PROFILE}" in helper_version.splitlines(), helper_version
 
@@ -405,7 +405,7 @@ def run(args):
             keys = {gateway.identity_keys[direction][index]
                     for gateway in gateways for direction in PEER_DIRECTIONS}
             assert len(keys) == len(gateways) * len(PEER_DIRECTIONS), algorithm
-        print("PASS Для каждого направления созданы независимые ключи ML-DSA-87 и P-384", flush=True)
+        print("PASS Each direction uses independent ML-DSA-87 and P-384 keys", flush=True)
         first.configure(second, unknown_route=True)
         second.configure(first)
         spare.configure(second, peer_identity=second.identities["incoming"])
@@ -413,11 +413,11 @@ def run(args):
         second.start()
         if args.wss:
             first.check_classical_exchange_rejected()
-            print("PASS WSS отклонил клиента без группы SecP384r1MLKEM1024", flush=True)
+            print("PASS WSS rejected a client without SecP384r1MLKEM1024", flush=True)
 
         legacy = subprocess.run([*first.launch, "learning", "introduce", str(root / "legacy.json")],
                                 env=first.env, capture_output=True, timeout=10)
-        assert legacy.returncode == 2, "Открыт старый вход знакомства"
+        assert legacy.returncode == 2, "The legacy enrollment endpoint is enabled"
 
         first.expect_command_failure(2, "learning", "enable", "2m")
         for duration, source in (("0m", LOOPBACK_SOURCE), ("61m", LOOPBACK_SOURCE), ("2m", "127.0.0.1/33")):
@@ -435,7 +435,7 @@ def run(args):
         connect(first, "unknown-remote.example:443", 502)
         assert not first.report()["peers"] and not second.report()["peers"]
         assert (first_backend.requests, second_backend.requests) == (0, 0)
-        print("PASS Закрытое окно, неверные срок и CIDR, чужой адрес и незаданные маршруты отклонены", flush=True)
+        print("PASS Enrollment rejected a closed window, invalid duration and CIDR, unapproved source, and unconfigured routes", flush=True)
 
         try:
             connect(first, second.authority, 403)
@@ -455,7 +455,7 @@ def run(args):
             assert gateway.call("learning", "disable") == "BLOCKPOST_LEARNING_DISABLED"
             assert gateway.call("learning", "reject", fingerprint) == "BLOCKPOST_LEARNING_REJECTED 1"
             assert not gateway.pending() and not gateway.report()["peers"]
-        print("PASS Первый CONNECT вернул 403 и оставил кандидата. После закрытия окна заявку отклонили", flush=True)
+        print("PASS The first CONNECT returned 403 and added a candidate. The candidate was rejected after the window closed", flush=True)
 
         first.enable_learning()
         second.enable_learning()
@@ -487,7 +487,7 @@ def run(args):
             statuses = {entry["expected"]["binding"]["direction"]: entry["status"] for entry in conflict["peers"]}
             assert statuses == {"incoming": "matched", "outgoing": "possible-conflict"}, conflict
         assert (first.report(), second.report()) == reports
-        print("PASS Полные отпечатки SHA-384 сверены, расхождение обнаружено без перезаписи", flush=True)
+        print("PASS Full SHA-384 fingerprints matched. A mismatch was detected and the stored fingerprint was preserved", flush=True)
 
         for fingerprint in second.fingerprints.values():
             assert first.call("learning", "approve", fingerprint) == "BLOCKPOST_LEARNING_APPROVED 1"
@@ -500,7 +500,7 @@ def run(args):
         connect(second, first.authority, 200)
         first.check_journal_profile()
         second.check_journal_profile()
-        print("PASS После взаимного одобрения CONNECT 200, данные и EOF прошли в обе стороны", flush=True)
+        print("PASS CONNECT returned 200 after mutual approval. Data and EOF passed in both directions", flush=True)
 
         for gateway in (first, second):
             gateway.stop()
@@ -509,7 +509,7 @@ def run(args):
         assert (first.report(), second.report()) == reports
         connect(first, second.authority, 200)
         connect(second, first.authority, 200)
-        print("PASS Оба маршрута работают с закреплёнными ключами после перезапуска", flush=True)
+        print("PASS Both routes worked with pinned keys after restart", flush=True)
 
         # Если сервер первым закрывает запись, клиент ещё может отправить данные.
         second_backend.close_write_first = True
@@ -517,7 +517,7 @@ def run(args):
             connect(first, second.authority, 200, backend_first=second_backend)
         finally:
             second_backend.close_write_first = False
-        print("PASS Данные клиента дошли после того, как сервер первым закрыл отправку", flush=True)
+        print("PASS Client data arrived after the server closed its write side first", flush=True)
 
         # Подменяем только адрес транспорта стенда. Прежняя привязка маршрута у клиента сохраняется.
         second.stop()
@@ -538,7 +538,7 @@ def run(args):
         spare.start()
         connect(spare, second.authority, 502)
         assert second.report() == reports[1] and second_backend.requests == requests
-        print("PASS Замена ключа на том же адресе отклонена по обеим сторонам при открытом окне", flush=True)
+        print("PASS Both peers rejected a different key from the same address during enrollment", flush=True)
 
         if args.wss:
             check_carrier_name_and_no_fallback(args, first, second, spare, second_backend)
@@ -550,7 +550,7 @@ if __name__ == "__main__":
     parser.add_argument("sqlite", type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--openssl", required=True,
-                        help="Исполняемый файл OpenSSL 3.5+ для стендовых сертификатов ML-DSA-87")
+                        help="OpenSSL 3.5+ executable for ML-DSA-87 test certificates")
     parser.add_argument("--helper", required=True, type=lambda path: Path(path).resolve(strict=True))
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--wss", action="store_true")

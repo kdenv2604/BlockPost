@@ -1,4 +1,4 @@
-"""Проверка смены поколения и отзыва BPR1 между двумя Gateway на loopback TCP."""
+"""Verify key rotation and BPR1 revocation between two Gateways on loopback."""
 
 import argparse
 import base64
@@ -67,13 +67,13 @@ def assert_closed(stream):
         pending = stream.recv(1)
     except ConnectionResetError:
         return
-    assert not pending, "После блокировки туннель продолжил отдавать данные"
+    assert not pending, "The tunnel kept serving data after the block"
 
 
 def assert_denied(gateway, partner, backend):
     requests = backend.requests
     connect(gateway, partner.authority, 502)
-    assert backend.requests == requests, "Заблокированное поколение дошло до приложения"
+    assert backend.requests == requests, "The blocked key generation reached the upstream service"
 
 
 def expect_command_failure(gateway, *args, error_type):
@@ -126,7 +126,7 @@ def run(args):
         second.start()
         connect(first, second.authority, 200)
         connect(second, first.authority, 200)
-        print("PASS Четыре независимых корня BPR1, поколение 1, данные проходят в обе стороны", flush=True)
+        print("PASS Four independent BPR1 roots used generation 1 and passed data in both directions", flush=True)
 
         with active_connection(second, first.authority) as reverse:
             with active_connection(first, second.authority) as live:
@@ -134,7 +134,7 @@ def run(args):
                 assert_closed(live)
             assert_alive(reverse)
             assert_denied(first, second, second_backend)
-            print("PASS Минимум 2 закрыл туннель поколения 1 в одном направлении, обратный остался рабочим", flush=True)
+            print("PASS Setting the minimum to 2 closed the generation 1 tunnel in one direction. The reverse route kept working", flush=True)
 
             assert change_identity(second, "rotate", "incoming", 2, second_not_after) == (
                 second_incoming_root, second_incoming_fingerprint
@@ -143,7 +143,7 @@ def run(args):
             connect(first, second.authority, 200)
             assert_alive(reverse)
         connect(second, first.authority, 200)
-        print("PASS Входящее поколение 2 принято по прежнему BPR1, обратный маршрут не прерывался", flush=True)
+        print("PASS Incoming generation 2 was accepted under the existing BPR1 root. The reverse route stayed up", flush=True)
 
         with active_connection(second, first.authority) as reverse:
             with active_connection(first, second.authority) as live:
@@ -152,18 +152,18 @@ def run(args):
             assert_alive(reverse)
         assert_denied(first, second, second_backend)
         connect(second, first.authority, 200)
-        print("PASS Отзыв входящего BPR1 закрыл поколение 2 только в выбранном направлении", flush=True)
+        print("PASS Revoking the incoming BPR1 root closed generation 2 in the selected direction", flush=True)
 
         first.stop()
         first.start()
         assert_denied(first, second, second_backend)
         connect(second, first.authority, 200)
-        print("PASS Отзыв сохранился после перезапуска, обратный маршрут работает", flush=True)
+        print("PASS Revocation survived restart and the reverse route kept working", flush=True)
 
         assert change_identity(second, "rotate", "outgoing", 2, second_not_after) == second_roots["outgoing"]
         assert_denied(first, second, second_backend)
         connect(second, first.authority, 200)
-        print("PASS Исходящий ключ отдельно сменился с поколения 1 на 2, входящий остался отозван", flush=True)
+        print("PASS The outgoing key rotated from generation 1 to 2. The incoming key stayed revoked", flush=True)
 
 
 if __name__ == "__main__":
