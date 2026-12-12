@@ -1,6 +1,6 @@
 # Try BlockPost Quantum-Safe Gateway with Docker Compose
 
-From a trusted checkout, use Docker with the Compose plugin and Linux x64 or ARM64 containers. The build downloads the published BlockPost 4.0.0 archive, verifies its SHA-384 against the manifest and checks both release signatures using the public keys in this checkout. It runs the released Gateway and its native OpenSSL 4.1.1 helper with .NET and ASP.NET Core 10.0.16 and SQLite 3.55.0. Docker runs two Gateways on an internal network without opening host ports.
+From the root of a trusted checkout, use Docker with the Compose plugin and Linux x64 or ARM64 containers. The build downloads the published BlockPost 4.0.0 archive, verifies its SHA-384 against the manifest and checks both release signatures using the public keys in this checkout. It runs the released Gateway and its native OpenSSL 4.1.1 helper with .NET and ASP.NET Core 10.0.16 and SQLite 3.55.0. Docker runs two Gateways on an internal network without opening host ports.
 
 ```sh
 docker compose up --build --wait --wait-timeout 90

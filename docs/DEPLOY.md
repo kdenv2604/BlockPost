@@ -10,9 +10,15 @@
 
 На сервере установите .NET и ASP.NET Core Runtime 10.0.16 или новее. Gateway требует минимум 10.0.16 и не запускается на более старой версии. Установите также SQLite 3.54.1 или новее с поддержкой мьютексов и systemd с `systemd-creds`. Используйте нативный `BlockPost.Quic` из архива для архитектуры процесса Gateway. Для входа подготовьте сертификат TLS-сервера с ключом ML‑DSA‑87 и DNS-именем или IP-адресом в SAN. Каждый сертификат проверенной цепочки должен содержать ключ ML‑DSA‑87 и подпись ML‑DSA‑87. Для показа 403 браузеру нужны TLS 1.3, группа `SecP384r1MLKEM1024`, сертификат ML‑DSA‑87 и доверие к цепочке. Синхронизируйте время на обоих узлах для проверки срока сертификатов.
 
-Проверьте архив по опубликованному файлу `.sha256` и распакуйте. В корне архива должны быть каталоги `app/` и `deploy/`. Для сборки 4.0.0 из исходников нужны .NET SDK 10.0.405 или новее и нативный помощник с OpenSSL из раздела 7. Соберите Gateway командой `dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:Version=4.0.0 -o ./app`. Для опубликованного выпуска используйте документацию его тега.
+Для первой установки опубликованного выпуска перейдите в корень доверенной копии репозитория. Проверьте, что `/usr/bin/dotnet --list-runtimes` показывает `Microsoft.NETCore.App` и `Microsoft.AspNetCore.App` требуемой версии. Установщику нужны OpenSSL 3.5 или новее и системная запись `libsqlite3.so.0` в `ldconfig -p`.
 
-Установите файлы из корня распакованного архива или репозитория.
+```sh
+sudo sh install.sh 4.0.0
+```
+
+Установщик проверяет обе подписи `SHA384SUMS` и SHA-384 архива, выбирает архитектуру, устанавливает приложение, создаёт учётную запись и начальную конфигурацию и размещает unit-файлы systemd. После установки перейдите к настройке `exchange.json` и `trust.json` ниже. Если версия системной SQLite ниже 3.54.1, соберите локальную копию согласно инструкции ниже перед запуском `init`.
+
+Для ручной установки проверьте обе подписи `SHA384SUMS` доверенными открытыми ключами выпуска и сверьте SHA-384 архива. В распакованном архиве должны быть `app/` и `deploy/`. Для сборки из исходников нужны .NET SDK 10.0.405 или новее и нативный помощник с OpenSSL из раздела 7. Соберите Gateway командой `dotnet publish src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true -p:Version=4.0.0 -o ./app`. Затем установите файлы из корня распакованного архива или репозитория.
 
 ```sh
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin blockpost-gateway
@@ -21,22 +27,31 @@ sudo cp -R ./app/. /opt/blockpost-gateway/
 sudo install -d -m 0750 -o root -g blockpost-gateway /etc/blockpost-gateway
 sudo install -m 0640 -o root -g blockpost-gateway deploy/gateway/exchange.json.example /etc/blockpost-gateway/exchange.json
 sudo install -m 0400 -o blockpost-gateway -g blockpost-gateway deploy/gateway/trust.json.example /etc/blockpost-gateway/trust.json
-sudoedit /etc/blockpost-gateway/exchange.json /etc/blockpost-gateway/trust.json
 ```
+
+Настройте оба файла командой `sudoedit /etc/blockpost-gateway/exchange.json /etc/blockpost-gateway/trust.json`.
 
 - В `exchange.json` укажите абсолютный путь к файлу локальной `libsqlite3` и порт нужного сервиса. Если путь ведёт на символьную ссылку, получите фактический путь через `readlink -f`. В шаблоне используется `127.0.0.1:8443`. Сервис должен слушать только `127.0.0.1` или `::1`.
 - В `trust.json` укажите `peerIdentity` соседнего шлюза из его `BLOCKPOST_OUTGOING_PEER_IDENTITY`, роль `gateway` и имена разрешённых маршрутов. Для первого знакомства оставьте пустой список `[]`.
 - Держите каталоги и файлы состояния отдельно от каталога приложения, чтобы обновлять бинарники без переноса ключей и базы.
 
+Если дистрибутив поставляет SQLite версии ниже 3.54.1, из корня доверенной копии репозитория соберите проверяемую SQLite 3.55.0 с Python 3 и компилятором C. Укажите `/opt/blockpost-gateway/libsqlite3.so.0` в `sqliteLibrary` перед инициализацией. Системная библиотека при этом остаётся доступной остальным приложениям.
+
+```sh
+sqlite_build=$(mktemp -d)
+python3 -B checks/gateway-quickstart/build-native.py --sqlite-only --output-dir "$sqlite_build/out" &&
+    sudo install -o root -g root -m 0644 "$sqlite_build/out/libsqlite3.so.0" /opt/blockpost-gateway/libsqlite3.so.0 &&
+    rm -- "$sqlite_build/out/libsqlite3.so.0" && rmdir -- "$sqlite_build/out" "$sqlite_build"
+```
+
 ## 2. Создать ключи и запустить Gateway
 
-Команду создания ключа хранилища выполните один раз. Для существующей установки используйте её прежний ключ.
+Команду создания ключа хранилища выполните один раз. Для существующей установки используйте её прежний ключ. При ручной установке сначала установите unit-файлы командой `sudo install -m 0644 deploy/gateway/systemd/*.service /etc/systemd/system/`. После штатного установщика unit-файлы уже на месте.
 
 ```sh
 sudo install -d -m 0700 /etc/credstore.encrypted
 openssl rand 32 | sudo systemd-creds encrypt --name=vault.key - /etc/credstore.encrypted/blockpost-gateway-vault
 sudo chmod 0600 /etc/credstore.encrypted/blockpost-gateway-vault
-sudo install -m 0644 deploy/gateway/systemd/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl start blockpost-gateway-init.service
 sudo journalctl -u blockpost-gateway-init.service -n 10 -o cat
@@ -48,7 +63,7 @@ sudo journalctl -u blockpost-gateway-init.service -n 10 -o cat
 
 ## 3. Настроить внешние входы
 
-Скопируйте пример прямых входов и оставьте только нужные адреса. Для WSS нативный помощник сам принимает HTTPS, отдаёт фирменную страницу и передаёт разрешённый WebSocket Upgrade через закрытый Unix-сокет. Освободите выбранный TCP-порт перед запуском. Если трафик проходит через внешний балансировщик, передавайте байты TLS до Gateway.
+Из корня доверенной копии репозитория скопируйте пример прямых входов и оставьте только нужные адреса. На Linux ARM64 замените `linux-x64` в значении `quicHelper` на `linux-arm64`. Для WSS нативный помощник сам принимает HTTPS, отдаёт фирменную страницу и передаёт разрешённый WebSocket Upgrade через закрытый Unix-сокет. Освободите выбранный TCP-порт перед запуском. Если трафик проходит через внешний балансировщик, передавайте байты TLS до Gateway.
 
 ```sh
 sudo install -m 0640 -o root -g blockpost-gateway deploy/gateway/direct.json.example /etc/blockpost-gateway/direct.json
@@ -146,7 +161,7 @@ gateway() {
 
 ## 6. Исходящий CONNECT в том же Gateway
 
-Задайте `BLOCKPOST_OUTBOUND_CONFIG` как абсолютный путь к файлу по образцу [outbound.json.example](../deploy/gateway/outbound.json.example) и запустите Gateway. Он принимает входящие туннели и слушает CONNECT на `127.0.0.1` с портом `listenPort`. Укажите этот прокси в приложениях или клиентах, которым нужен защищённый обмен. Для конкретного запроса можно передать `--proxy http://127.0.0.1:18448` в `curl`. Общесистемная настройка прокси для работы Gateway не требуется.
+Задайте `BLOCKPOST_OUTBOUND_CONFIG` как абсолютный путь к файлу по образцу [outbound.json.example](../deploy/gateway/outbound.json.example) и запустите Gateway. Он принимает входящие туннели и слушает CONNECT на `127.0.0.1` с портом `listenPort`. Укажите этот прокси в приложениях или клиентах, которым нужен защищённый обмен. Для запроса к HTTP-сервису выполните `curl --noproxy '' --proxy http://127.0.0.1:18448 --proxytunnel http://service.example:8443/`, подставив настроенный `authority` и нужный путь. Общесистемная настройка прокси для работы Gateway не требуется.
 
 Каждая запись сопоставляет точный адрес назначения `authority` с именем опубликованного TCP-маршрута `route` на соседнем Gateway. Адрес, переданный приложением в CONNECT, выбирает одну из разрешённых записей. Сам Gateway открывает соединение только по настроенному адресу транспорта. Поля `quic`, `wss` и `tcp` принимают `null` для отключённых транспортов. Укажите хотя бы один адрес. Для `wss` используется `/blockpost/v1/tunnel`, для прямого TCP используется схема `tls://`.
 

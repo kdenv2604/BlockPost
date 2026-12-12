@@ -14,7 +14,7 @@
 
 Проверьте среды командой `dotnet --list-runtimes` из того же `dotnet`, которым будет запускаться служба. В выводе должны быть обе записи `Microsoft.NETCore.App 10.0.16` и `Microsoft.AspNetCore.App 10.0.16` (или новее).
 
-Для готовых архивов BlockPost 4.0.0 на FreeBSD i386, x64 и ARM64 используйте штатный установщик. Он проверяет две подписи манифеста выпуска и SHA-384 архива, устанавливает комплектную SQLite 3.55.0 и проверяет SHA-256 скачиваемых рантаймов. [Установка из архива выпуска](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md) · [.NET и ASP.NET Core 10.0.16](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
+Для первой установки готового BlockPost 4.0.0 возьмите закреплённую копию репозитория по ссылке ниже и из её корня выполните от root `sh install-freebsd.sh 4.0.0`. Он проверяет две подписи манифеста выпуска и SHA-384 архива, устанавливает комплектную SQLite 3.55.0 и проверяет SHA-256 скачиваемых рантаймов. [Установка из архива выпуска](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md) · [.NET и ASP.NET Core 10.0.16](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 
 На FreeBSD ARM64 оставляйте системный размер TCP-буфера отправки. На стенде FreeBSD 15.1 ARM64 с системным `SO_SNDBUF` 49 032 байта loopback-тест передал по 1 МиБ в обе стороны с обоими EOF за 18 мс. С принудительным буфером 4 КиБ тот же обмен занял 61,985 с. Оба замера относятся к loopback этого стенда. Минимальный рабочий буфер не измерялся.
 
