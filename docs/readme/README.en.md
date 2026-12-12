@@ -35,7 +35,7 @@ To migrate to 4.0.0, update both peers, reissue their transport certificates, ru
 
 [Release 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) provides packages for Windows, Linux and macOS on x64 and ARM64, plus FreeBSD i386, x64, and ARM64. [FreeBSD installation](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Gateway requires .NET and ASP.NET Core Runtime 10.0.16 or newer, SQLite 3.54.1 or newer with mutex support, and the native helper for the host architecture.
 
-On FreeBSD, run `uname -m` and use the matching package with the release installer. On ARM64, keep the system TCP send buffer. The FreeBSD 15.1 ARM64 test used the system default of 49,032 bytes. [.NET and ASP.NET Core 10.0.16 runtimes](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
+On FreeBSD, run `uname -m` (`i386` → `i386`, `amd64` → `x64`, `arm64` → `arm64`) and use the matching package with the release installer (`install-freebsd.sh`). On ARM64, keep the system TCP send buffer. The FreeBSD 15.1 ARM64 test used the system default of 49,032 bytes. [.NET and ASP.NET Core 10.0.16 runtimes](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 
 Build Gateway with .NET SDK 10.0.405 or newer and `dotnet build src/BlockPost.Gateway/BlockPost.Gateway.csproj -c Release -p:BlockPostGatewayOnly=true`. The native helper statically links the pinned OpenSSL 4.1.1 build. Gateway stores private keys in SQLite records encrypted with AES-256-GCM and uses a separate unlock key. [Build the native helper](../../tools/blockpost-tls/OPENSSL-SOURCE.md)
 

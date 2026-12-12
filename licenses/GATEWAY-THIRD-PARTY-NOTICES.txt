@@ -25,5 +25,6 @@ https://sqlite.org/copyright.html
 .NET and ASP.NET Core runtimes
 The runtimes are installed separately. Their distributions include their own
 LICENSE and ThirdPartyNotices files.
+FreeBSD runtime packages: https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16
 https://github.com/dotnet/runtime
 https://github.com/dotnet/aspnetcore

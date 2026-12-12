@@ -47,7 +47,7 @@ WSS принимает только `GET /blockpost/v1/tunnel` с HTTP/1.1 WebSo
 
 В [выпуске 4.0.0](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/releases/tag/v4.0.0) доступны пакеты для Windows, Linux и macOS на x64 и ARM64, а также для FreeBSD i386, x64 и ARM64. [Установка FreeBSD](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md). Для запуска нужны .NET и ASP.NET Core Runtime не ниже 10.0.16, SQLite 3.54.1 или новее с поддержкой мьютексов и нативный помощник `BlockPost.Quic` для архитектуры узла.
 
-На FreeBSD узнайте архитектуру командой `uname -m` и используйте соответствующий пакет со штатным установщиком. На ARM64 оставляйте системный буфер TCP для отправки. В проверке FreeBSD 15.1 ARM64 он составлял 49 032 байта. [Рантаймы .NET и ASP.NET Core 10.0.16](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
+На FreeBSD узнайте архитектуру командой `uname -m` (`i386` → `i386`, `amd64` → `x64`, `arm64` → `arm64`) и используйте соответствующий пакет со штатным установщиком (`install-freebsd.sh`). На ARM64 оставляйте системный буфер TCP для отправки. В проверке FreeBSD 15.1 ARM64 он составлял 49 032 байта. [Рантаймы .NET и ASP.NET Core 10.0.16](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 
 Соберите Gateway с .NET SDK 10.0.405 или новее. Для нативного помощника используется закреплённая OpenSSL 4.1.1 со статической линковкой. [Сборка нативного помощника](tools/blockpost-tls/OPENSSL-SOURCE.md)
 
