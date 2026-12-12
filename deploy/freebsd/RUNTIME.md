@@ -11,8 +11,8 @@ sh deploy/freebsd/install-runtime.sh /usr/local/libexec/blockpost-dotnet-10.0.16
 | Система | Файлы из общего релиза |
 |---|---|
 | FreeBSD 14.5 i386 | `dotnet-runtime-10.0.16-freebsd-14.5-p5-i386.tar.gz` и `aspnetcore-runtime-10.0.16-freebsd-14-i386.tar.gz` |
-| FreeBSD 15.1 x64 | `dotnet-and-aspnetcore-runtime-10.0.16-freebsd-x64.tar.gz` |
-| FreeBSD 15.1 ARM64 | `dotnet-and-aspnetcore-runtime-10.0.16-freebsd-arm64.tar.gz` |
+| FreeBSD 15.1 x64 | `dotnet-and-aspnetcore-runtime-10.0.16-freebsd-x64-r2.tar.gz` |
+| FreeBSD 15.1 ARM64 | `dotnet-and-aspnetcore-runtime-10.0.16-freebsd-arm64-r2.tar.gz` |
 
 Для офлайн-установки скачайте нужные файлы и передайте их каталог. [Релиз рантаймов .NET 10.0.16](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 
