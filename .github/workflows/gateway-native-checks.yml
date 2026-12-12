@@ -20,6 +20,8 @@ jobs:
   verify:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 50
+    env:
+      PYTHONIOENCODING: utf-8
     defaults:
       run:
         shell: pwsh
