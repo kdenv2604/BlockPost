@@ -40,7 +40,7 @@ Gateway requires the .NET and ASP.NET Core runtimes, version 10.0.16 or later, a
 - **Windows x64/ARM64.** Install both runtimes and SQLite separately. [Installation](../WINDOWS.md)
 - **Linux x64/ARM64.** Requires glibc 2.34 or later. Before running `sudo sh install.sh 4.0.0`, install both runtimes, SQLite, systemd and OpenSSL 3.5 or later. Run the script from a trusted checkout. [Installation](../DEPLOY.md)
 - **macOS.** Install both runtimes and SQLite separately. The corrected 4.0.0 archives support macOS 15 and later. Use x64 on Intel Macs and ARM64 on Apple Silicon. [Installation](../MACOS.md)
-- **FreeBSD.** Use the installer from a trusted checkout of the release (FreeBSD 14.5 i386 or 15.1 x64/ARM64). It verifies the archive, downloads the verified 10.0.16 runtimes and installs the bundled SQLite 3.55.0. On ARM64, keep the system TCP send buffer size. [Installation](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/be489269f66d23578f99d2e29ff52b0389d279b3/docs/FREEBSD.md)
+- **FreeBSD.** Use the installer from a trusted checkout of the release (FreeBSD 14.5 i386 or 15.1 x64/ARM64). It verifies the archive, downloads the verified 10.0.16 runtimes and installs the bundled SQLite 3.55.0. On ARM64, keep the system TCP send buffer size. [Installation](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/366ddc1f9d1f34e24192d36b39a933f5b31a4312/docs/FREEBSD.md)
 
 Use the [Docker Compose demo](https://github.com/kdenv2604/BlockPost-Quantum-Safe-Gateway/blob/13b5177bf7dd34804c9f4bd33c2f5a4bb88c5f27/demo/README.md) for an automated local check between two test gateways. For the first connection between production gateways, compare and approve their fingerprints over a trusted channel as described above.
 
